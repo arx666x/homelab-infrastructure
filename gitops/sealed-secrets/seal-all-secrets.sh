@@ -11,7 +11,8 @@
 # Verwendung:
 #   cd <repo-root>
 #   chmod +x gitops/sealed-secrets/seal-all-secrets.sh
-#   ./gitops/sealed-secrets/seal-all-secrets.sh
+#   ./gitops/sealed-secrets/seal-all-secrets.sh              # alle Apps
+#   ./gitops/sealed-secrets/seal-all-secrets.sh vaultwarden  # nur Vaultwarden
 #
 # Was dieses Script tut:
 #   1. Bestehende Secrets aus dem Cluster exportieren und versiegeln
@@ -134,8 +135,82 @@ seal_generated() {
   success "$outfile" >&2
 }
 
+# -----------------------------------------------------------------------------
+# Vaultwarden (docs/vaultwarden-deployment.md) - als Funktion, damit sie auch
+# einzeln per "seal-all-secrets.sh vaultwarden" laufen kann, ohne alle anderen
+# Secrets neu zu versiegeln (jedes Versiegeln erzeugt neuen Ciphertext = Diff).
+# -----------------------------------------------------------------------------
+seal_vaultwarden() {
+  local out="gitops/config/vaultwarden"
+
+  # DB-Passwort: hex (URL-sicher!), weil es unkodiert in DATABASE_URL steht -
+  # Sonderzeichen wie + / = aus base64 wuerden die URL brechen. Ein Secret
+  # fuer Postgres UND Vaultwarden, damit beide garantiert denselben Wert nutzen.
+  if kubectl get secret vaultwarden-secret -n vaultwarden &>/dev/null; then
+    seal_from_cluster "vaultwarden-secret" "vaultwarden" \
+      "$out/sealed-vaultwarden-secret.yaml"
+  else
+    info "vaultwarden-secret nicht im Cluster – generiere DB-Passwort:"
+    local pw
+    pw="$(openssl rand -hex 32)"
+    kubectl create secret generic "vaultwarden-secret" \
+      --namespace="vaultwarden" \
+      --from-literal="POSTGRES_PASSWORD=${pw}" \
+      --from-literal="DATABASE_URL=postgresql://vaultwarden:${pw}@vaultwarden-postgresql.vaultwarden.svc.cluster.local:5432/vaultwarden" \
+      --dry-run=client -o json \
+      | kubeseal --cert "$CERT" --format yaml \
+      > "$REPO_ROOT/$out/sealed-vaultwarden-secret.yaml"
+    unset pw
+    success "$out/sealed-vaultwarden-secret.yaml"
+  fi
+
+  # SMTP-Relay: bevorzugt denselben wie ChromeIQ (gleiche Keys host/port/
+  # username/password/from-address), sonst interaktiv.
+  if kubectl get secret vaultwarden-smtp-secret -n vaultwarden &>/dev/null; then
+    seal_from_cluster "vaultwarden-smtp-secret" "vaultwarden" \
+      "$out/sealed-smtp-secret.yaml"
+  elif kubectl get secret chromeiq-smtp-secret -n chromeiq &>/dev/null; then
+    info "vaultwarden-smtp-secret nicht im Cluster – uebernehme SMTP-Relay aus chromeiq-smtp-secret:"
+    kubectl get secret chromeiq-smtp-secret -n chromeiq -o json \
+      | jq '{apiVersion:"v1", kind:"Secret",
+             metadata:{name:"vaultwarden-smtp-secret", namespace:"vaultwarden"},
+             type:"Opaque", data:.data}' \
+      | kubeseal --cert "$CERT" --format yaml \
+      > "$REPO_ROOT/$out/sealed-smtp-secret.yaml"
+    success "$out/sealed-smtp-secret.yaml"
+  else
+    warn "vaultwarden-smtp-secret nicht im Cluster – interaktiv eingeben:"
+    seal_new "vaultwarden-smtp-secret" "vaultwarden" \
+      "$out/sealed-smtp-secret.yaml" \
+      "host" "port" "username" "password" "from-address"
+  fi
+
+  # Cloudflare-Tunnel-Token (Phase 3): existiert erst, wenn der Tunnel im
+  # Zero-Trust-Dashboard angelegt wurde - daher optional.
+  if kubectl get secret vaultwarden-cloudflared-secret -n vaultwarden &>/dev/null; then
+    seal_from_cluster "vaultwarden-cloudflared-secret" "vaultwarden" \
+      "$out/sealed-cloudflared-secret.yaml"
+  else
+    local now
+    read -rp "  Cloudflare-Tunnel-Token jetzt eingeben (Phase 3)? [j/N]: " now
+    if [[ "${now:-}" =~ ^[jJyY]$ ]]; then
+      seal_new "vaultwarden-cloudflared-secret" "vaultwarden" \
+        "$out/sealed-cloudflared-secret.yaml" \
+        "token"
+    else
+      warn "Tunnel-Token uebersprungen – spaeter erneut: ./gitops/sealed-secrets/seal-all-secrets.sh vaultwarden"
+    fi
+  fi
+}
+
 # Cert prüfen
 [ -f "$CERT" ] || error "pub-cert.pem nicht gefunden unter $CERT"
+
+if [[ "${1:-}" == "vaultwarden" ]]; then
+  echo "── Vaultwarden (einzeln) ──────────────────────────────"
+  seal_vaultwarden
+  exit 0
+fi
 
 echo ""
 echo "╔══════════════════════════════════════════════════════╗"
@@ -555,6 +630,17 @@ fi
 # oeffentliche Schluessel liegt als Kommentar in
 # gitops/config/argocd-image-updater/sealed-git-writeback-secret.yaml. Nur bei
 # Rotation noetig, s. Kommentar dort.
+
+# =============================================================================
+# 8. VAULTWARDEN
+# =============================================================================
+echo ""
+echo "── Vaultwarden ────────────────────────────────────────"
+seal_vaultwarden
+
+# Reminder: sealed-cloudflared-secret.yaml + cloudflared.yaml erst in
+# gitops/config/vaultwarden/kustomization.yaml aufnehmen, wenn Phase 2 (Signups
+# aus) erledigt ist - siehe docs/vaultwarden-deployment.md.
 
 # =============================================================================
 # Zusammenfassung

@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# VOR dem Merge nach main: sealed-vaultwarden-secret.yaml und
+# sealed-smtp-secret.yaml mit
+#   ./gitops/sealed-secrets/seal-all-secrets.sh vaultwarden
+# erzeugen und committen - ohne die Dateien kann ArgoCD die App nicht rendern.
+# Ablauf: docs/vaultwarden-deployment.md
+resources:
+  - namespace.yaml
+  - sealed-vaultwarden-secret.yaml
+  - sealed-smtp-secret.yaml
+  - postgresql.yaml
+  - vaultwarden.yaml
+  - ingress.yaml
+  - pg-backup.yaml
+  # PHASE 3 (erst nach Phase 2 = Signups aus, und nach Tunnel-Anlage):
+  # beide Zeilen einkommentieren.
+  # - sealed-cloudflared-secret.yaml
+  # - cloudflared.yaml
