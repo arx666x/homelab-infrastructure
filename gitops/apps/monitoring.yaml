@@ -65,12 +65,20 @@ spec:
                       - 192.168.11.57:9100   # dns01
                     labels:
                       node: dns01
+                  - targets:
+                      - 192.168.11.58:9100   # dns02 (seit 2026-08-26 aktiv, bis 2026-12-07 nicht gescrapt)
+                    labels:
+                      node: dns02
               - job_name: dns-keepalived-exporter
                 static_configs:
                   - targets:
                       - 192.168.11.57:9165   # dns01
                     labels:
                       node: dns01
+                  - targets:
+                      - 192.168.11.58:9165   # dns02 (seit 2026-08-26 aktiv, bis 2026-12-07 nicht gescrapt)
+                    labels:
+                      node: dns02
 
           ingress:
             enabled: true
