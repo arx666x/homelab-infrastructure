@@ -1,0 +1,193 @@
+# =============================================================================
+# OpenCloud (Single-Container-Betrieb wie opencloud-compose, eingebauter
+# IDP/IDM - kein Keycloak, unabhaengig von Authentik)
+# URL: https://cloud.reckeweg.io (intern per Traefik websecure, extern per VPS)
+# Doku: docs/mail-cloud-gateway.md
+#
+# Release-Linie: "Production" 9.1.x (gepinnt). Laut Release Notes 9.1.1
+# brauchen Production-Releases ab April 2027 eine Subscription - dann auf
+# opencloudeu/opencloud-rolling wechseln (siehe docs/upgrades/opencloud.md).
+# Kein Helm-Chart: das offizielle opencloud-eu/helm ist seit 11/2025
+# archiviert, der Community-Fork braucht Gateway API.
+# =============================================================================
+---
+# /etc/opencloud: opencloud.yaml aus "opencloud init" (JWT-/Service-Secrets,
+# IDP-Schluessel). Ohne diese Datei sind die Daten nicht mehr lesbar ->
+# Longhorn mit Backup, nie loeschen.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opencloud-config
+  namespace: opencloud
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opencloud
+  namespace: opencloud
+  labels:
+    app: opencloud
+spec:
+  replicas: 1
+  # RWO (iSCSI + Longhorn): nie zwei Pods gleichzeitig
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: opencloud
+  template:
+    metadata:
+      labels:
+        app: opencloud
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        # Kein rekursives chown ueber hunderte GB bei jedem Start
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          # iSCSI zur Synology lieber von den amd64-Mastern als von den Pis
+          # (Pi-Worker hatten D-State-Haenger bei iSCSI-Last, siehe
+          # io-watchdog / k3s-06a-Incident).
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 80
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+      containers:
+        - name: opencloud
+          image: docker.io/opencloudeu/opencloud:9.1.1
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh"]
+          # "init" schlaegt ab dem zweiten Start fehl (Config existiert) - gewollt.
+          args: ["-c", "opencloud init || true; opencloud server"]
+          ports:
+            - name: http
+              containerPort: 9200
+          env:
+            - name: OC_URL
+              value: "https://cloud.reckeweg.io"
+            # TLS endet an Traefik; zwischen Traefik und OpenCloud Klartext
+            - name: PROXY_TLS
+              value: "false"
+            # Interne Aufrufe (Proxy -> IDP) gehen ueber OC_URL; cloud.reckeweg.io
+            # loest im Cluster ueber Pi-hole auf Traefik mit gueltigem LE-Zertifikat.
+            - name: OC_INSECURE
+              value: "false"
+            - name: OC_LOG_LEVEL
+              value: "info"
+            - name: IDM_CREATE_DEMO_USERS
+              value: "false"
+            # Nur beim allerersten Start wirksam; danach im UI aendern.
+            - name: IDM_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: opencloud-secret
+                  key: admin-password
+            - name: PROXY_ENABLE_BASIC_AUTH
+              value: "false"
+            # --- Freigaben fuer Externe ---
+            - name: OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD
+              value: "true"
+            - name: OC_SHARING_PUBLIC_WRITEABLE_SHARE_MUST_HAVE_PASSWORD
+              value: "true"
+            # --- Benachrichtigungen (Freigabe-Mails) ueber Stalwart ---
+            # Cluster-intern auf den Stalwart-Service; das Zertifikat lautet auf
+            # mail.reckeweg.io, daher ohne Zertifikatspruefung (Verkehr bleibt
+            # im Cluster, NetworkPolicy in mail/ erlaubt nur opencloud+vaultwarden).
+            - name: NOTIFICATIONS_SMTP_HOST
+              value: "stalwart.mail.svc.cluster.local"
+            - name: NOTIFICATIONS_SMTP_PORT
+              value: "587"
+            - name: NOTIFICATIONS_SMTP_ENCRYPTION
+              value: "starttls"
+            - name: NOTIFICATIONS_SMTP_INSECURE
+              value: "true"
+            - name: NOTIFICATIONS_SMTP_AUTHENTICATION
+              value: "login"
+            - name: NOTIFICATIONS_SMTP_SENDER
+              valueFrom:
+                secretKeyRef:
+                  name: opencloud-smtp-secret
+                  key: from-address
+            - name: NOTIFICATIONS_SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: opencloud-smtp-secret
+                  key: username
+            - name: NOTIFICATIONS_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: opencloud-smtp-secret
+                  key: password
+          volumeMounts:
+            - name: config
+              mountPath: /etc/opencloud
+            - name: data
+              mountPath: /var/lib/opencloud
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: opencloud-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: opencloud-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opencloud
+  namespace: opencloud
+  labels:
+    app: opencloud
+spec:
+  type: ClusterIP
+  selector:
+    app: opencloud
+  ports:
+    - name: http
+      port: 9200
+      targetPort: http

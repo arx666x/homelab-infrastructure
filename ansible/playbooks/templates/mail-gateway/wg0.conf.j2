@@ -1,0 +1,16 @@
+# {{ ansible_managed }} - ansible/playbooks/mail-gateway.yml
+[Interface]
+Address = {{ wg_vps_address }}
+ListenPort = {{ wg_port }}
+PrivateKey = {{ wg_vps_private_key }}
+
+# Stalwart-Pod (Mail ein/aus). Darf nur mit seiner Tunnel-IP senden; das
+# Weiterleiten ins Internet (nur tcp/25) regelt nftables.
+[Peer]
+PublicKey = {{ wg_peer_stalwart_pubkey }}
+AllowedIPs = {{ wg_peer_stalwart_ip }}/32
+
+# edge-gateway-Pod (HTTPS -> Traefik websecure-ext)
+[Peer]
+PublicKey = {{ wg_peer_edge_pubkey }}
+AllowedIPs = {{ wg_peer_edge_ip }}/32

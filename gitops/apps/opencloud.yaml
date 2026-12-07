@@ -1,0 +1,39 @@
+# OpenCloud Dateiablage - Doku: docs/mail-cloud-gateway.md
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: opencloud
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: opencloud
+  # Bewusst KEIN resources-finalizer: Loeschen der Application darf Daten
+  # (PVCs/PVs) nicht kaskadierend mitloeschen.
+spec:
+  project: default
+  source:
+    repoURL: git@git.reckeweg.io:achim/homelab-infrastructure.git
+    targetRevision: HEAD
+    path: gitops/config/opencloud
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: opencloud
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        maxDuration: 2m
+  ignoreDifferences:
+    # Kubernetes ergaenzt uid/resourceVersion im claimRef des statischen PV
+    - kind: PersistentVolume
+      jsonPointers:
+        - /spec/claimRef/uid
+        - /spec/claimRef/resourceVersion
+        - /spec/claimRef/apiVersion
+        - /spec/claimRef/kind

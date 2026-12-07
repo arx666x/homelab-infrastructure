@@ -14,7 +14,9 @@ resources:
   - vaultwarden.yaml
   - ingress.yaml
   - pg-backup.yaml
-  # PHASE 3 (erst nach Phase 2 = Signups aus, und nach Tunnel-Anlage):
-  # beide Zeilen einkommentieren.
+  # Externer Zugang ueber Hetzner-VPS + edge-gateway (docs/mail-cloud-gateway.md)
+  - ingressroute-external.yaml
+  # Cloudflare-Tunnel (alte Phase 3) - VERWORFEN zugunsten des VPS-Wegs.
+  # Nur als Notfall-Alternative behalten, nicht parallel aktivieren.
   # - sealed-cloudflared-secret.yaml
   # - cloudflared.yaml

@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# OpenCloud - Dateiablage & Freigaben (Familie + externe Gaeste)
+# Doku: docs/mail-cloud-gateway.md
+#
+# VOR dem Merge nach main: die drei sealed-*.yaml mit
+#   ./gitops/sealed-secrets/seal-all-secrets.sh opencloud
+# erzeugen und committen, und in storage-synology.yaml IQN/Portal/Groesse der
+# echten Synology-LUN eintragen.
+resources:
+  - namespace.yaml
+  - sealed-opencloud-secret.yaml
+  - sealed-smtp-secret.yaml
+  - sealed-iscsi-chap-secret.yaml
+  # Uebergang: Daten-LUN auf der Synology. Wechsel auf das neue TrueNAS:
+  # storage-truenas.yaml anlegen, Daten migrieren, hier umstellen
+  # (Ablauf: docs/mail-cloud-gateway.md, "Speicher-Umzug Synology -> TrueNAS").
+  - storage-synology.yaml
+  - opencloud.yaml
+  - ingress-internal.yaml
+  - ingressroute-external.yaml

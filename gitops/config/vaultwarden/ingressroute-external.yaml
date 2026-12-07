@@ -1,0 +1,30 @@
+# =============================================================================
+# Vaultwarden - EXTERNER Zugang (ohne VPN) ueber den Hetzner-VPS
+# (ersetzt die zurueckgestellte Cloudflare-Tunnel-Phase 3)
+#
+# Weg: Client -> VPS-HAProxy :443 (SNI-Allowlist, TLS-Passthrough, optional
+#      Geo-Filter) -> WireGuard -> edge-gateway -> Traefik websecure-ext
+#
+# Intern bleibt der Ingress in ingress.yaml (Pi-hole -> 192.168.20.100).
+# /admin ist extern zusaetzlich gesperrt (das Panel ist ohnehin deaktiviert).
+# Doku: docs/mail-cloud-gateway.md
+# =============================================================================
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: vaultwarden-external
+  namespace: vaultwarden
+  labels:
+    app: vaultwarden
+spec:
+  entryPoints:
+    - websecure-ext
+  routes:
+    - kind: Rule
+      match: Host(`vault.reckeweg.io`) && !PathPrefix(`/admin`)
+      services:
+        - name: vaultwarden
+          port: 80
+  tls:
+    # dasselbe Secret wie der interne Ingress (cert-manager-Annotation dort)
+    secretName: vaultwarden-tls

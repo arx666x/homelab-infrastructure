@@ -1,0 +1,31 @@
+# Edge-Gateway (VPS -> Traefik websecure-ext) - Doku: docs/mail-cloud-gateway.md
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: edge-gateway
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: edge-gateway
+  # Bewusst KEIN resources-finalizer: Loeschen der Application darf Daten
+  # (PVCs/PVs) nicht kaskadierend mitloeschen.
+spec:
+  project: default
+  source:
+    repoURL: git@git.reckeweg.io:achim/homelab-infrastructure.git
+    targetRevision: HEAD
+    path: gitops/config/edge-gateway
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: edge
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        maxDuration: 2m

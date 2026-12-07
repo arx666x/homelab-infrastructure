@@ -1,0 +1,43 @@
+# =============================================================================
+# WireGuard-Client im Stalwart-Pod (Sidecar) - Tunnel-IP 10.200.0.2
+#
+# Zweck:
+#  1. EINGEHEND: HAProxy auf dem Hetzner-VPS (10.200.0.1) verbindet sich fuer
+#     SMTP/Submission/IMAPS direkt mit 10.200.0.2:{25,465,587,993} und schickt
+#     PROXY-Protocol v2 (echte Client-IP fuer Stalwart, Auto-Ban, SPF).
+#  2. AUSGEHEND: Stalwart bindet ausgehende SMTP-Verbindungen an die Quelle
+#     10.200.0.2 (MtaConnectionStrategy.localIps). Nur Pakete mit dieser
+#     Quelladresse laufen per Policy-Routing (Tabelle 200) durch den Tunnel und
+#     verlassen das Internet mit der VPS-IP (PTR mail.reckeweg.io, SPF).
+#     Alles andere (DNS, Cluster-Traffic, der WireGuard-Transport selbst) nimmt
+#     weiter die normale Pod-Route.
+#
+# Table = off: wg-quick legt KEINE Routen an und fasst src_valid_mark nicht an
+# (waere ein "unsafe sysctl" im Pod). Die Routen kommen aus PostUp.
+#
+# __PRIVATE_KEY__ ersetzt der Init-Container aus dem SealedSecret
+# (stalwart-wireguard / private-key). VPS_PUBLIC_KEY kommt aus der Ausgabe des
+# Ansible-Playbooks ansible/playbooks/mail-gateway.yml (kein Geheimnis).
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stalwart-wireguard
+  namespace: mail
+data:
+  wg0.conf.tpl: |
+    [Interface]
+    Address = 10.200.0.2/32
+    PrivateKey = __PRIVATE_KEY__
+    Table = off
+    PostUp = ip rule add from 10.200.0.2 lookup 200 priority 100; ip route add default dev %i table 200
+    PostDown = ip rule del from 10.200.0.2 lookup 200 priority 100; ip route flush table 200
+
+    [Peer]
+    # VPS-Public-Key: Ausgabe von ansible/playbooks/mail-gateway.yml
+    PublicKey = REPLACE_WITH_VPS_PUBLIC_KEY
+    Endpoint = 167.235.146.134:51820
+    # 0.0.0.0/0, damit ausgehende Mails an beliebige Ziel-MX durch den Tunnel
+    # duerfen; welche Pakete wirklich hinein gehen, entscheidet das ip rule oben.
+    AllowedIPs = 0.0.0.0/0
+    PersistentKeepalive = 25

@@ -1,0 +1,38 @@
+# =============================================================================
+# TLS-Zertifikat fuer Stalwart (SMTP/IMAP-TLS) UND fuer die externe Traefik-Route
+# (IngressRoute websecure-ext). DNS-01 via Cloudflare, braucht keine
+# oeffentliche Erreichbarkeit.
+#
+# Stalwart liest die Dateien aus /etc/stalwart-certs (Secret-Mount). Stalwart
+# laedt Zertifikatsdateien NICHT automatisch neu - das uebernimmt der
+# cert-reloader-Sidecar in stalwart.yaml (SIGHUP bei geaendertem Zertifikat).
+# =============================================================================
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: stalwart-tls
+  namespace: mail
+spec:
+  secretName: stalwart-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - mail.reckeweg.io
+    - autoconfig.reckeweg.io
+    - autodiscover.reckeweg.io
+    - mta-sts.reckeweg.io
+---
+# Internes Admin-/Self-Service-UI (nur LAN/VPN, Pi-hole-Eintrag noetig)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: stalwart-admin-tls
+  namespace: mail
+spec:
+  secretName: stalwart-admin-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - stalwart.reckeweg.io

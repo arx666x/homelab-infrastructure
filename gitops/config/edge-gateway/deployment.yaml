@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: edge-gateway
+  namespace: edge
+  labels:
+    app: edge-gateway
+spec:
+  # Genau 1 Replica: ein WireGuard-Peer (= ein Private Key) darf nur einmal
+  # gleichzeitig verbunden sein, sonst flattert der Endpoint auf dem VPS.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: edge-gateway
+  template:
+    metadata:
+      labels:
+        app: edge-gateway
+      annotations:
+        # ConfigMap-Aenderungen (haproxy.cfg, VPS-Key) rollen den Pod nicht
+        # automatisch neu: nach Aenderung manuell
+        #   kubectl rollout restart deploy/edge-gateway -n edge
+        edge-gateway/config-note: "rollout restart nach ConfigMap-Aenderung"
+    spec:
+      initContainers:
+        - name: render-wg-config
+          image: docker.io/library/busybox:1.37
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              mkdir -p /config/wg_confs
+              key="$(cat /wg-key/private-key)"
+              sed "s|__PRIVATE_KEY__|${key}|" /tpl/wg0.conf.tpl > /config/wg_confs/wg0.conf
+              chmod 600 /config/wg_confs/wg0.conf
+          volumeMounts:
+            - name: wg-config
+              mountPath: /config
+            - name: config
+              mountPath: /tpl
+            - name: wg-key
+              mountPath: /wg-key
+              readOnly: true
+      containers:
+        - name: wireguard
+          image: lscr.io/linuxserver/wireguard:1.0.20260223-r0-ls132
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TZ
+              value: Europe/Berlin
+          securityContext:
+            capabilities:
+              add: ["NET_ADMIN"]
+          volumeMounts:
+            - name: wg-config
+              mountPath: /config
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+        - name: haproxy
+          # LTS-Linie 3.2
+          image: docker.io/library/haproxy:3.2-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["-f", "/usr/local/etc/haproxy/haproxy.cfg"]
+          ports:
+            - name: ext
+              containerPort: 8444
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            tcpSocket:
+              port: 8444
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8444
+            periodSeconds: 30
+          volumeMounts:
+            - name: config
+              mountPath: /usr/local/etc/haproxy/haproxy.cfg
+              subPath: haproxy.cfg
+              readOnly: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: edge-gateway
+        - name: wg-config
+          emptyDir:
+            medium: Memory
+        - name: wg-key
+          secret:
+            secretName: edge-wireguard

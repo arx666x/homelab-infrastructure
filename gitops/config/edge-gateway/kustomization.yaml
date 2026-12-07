@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Edge-Gateway: einziger Einstiegspunkt fuer externen HTTPS-Verkehr vom
+# Hetzner-VPS in den Cluster (WireGuard 10.200.0.3 -> Traefik websecure-ext).
+# Doku: docs/mail-cloud-gateway.md
+#
+# VOR dem Merge nach main: sealed-wireguard-secret.yaml mit
+#   ./gitops/sealed-secrets/seal-all-secrets.sh edge
+# erzeugen und committen.
+resources:
+  - namespace.yaml
+  - sealed-wireguard-secret.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - networkpolicy.yaml
+  - traefik-ext-service.yaml

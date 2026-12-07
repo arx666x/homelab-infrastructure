@@ -1,0 +1,257 @@
+# =============================================================================
+# Stalwart Mail Server v1.x - Mail (SMTP/IMAP/JMAP), Kalender (CalDAV),
+# Kontakte (CardDAV)
+#
+# Konfigurationsmodell ab Stalwart 1.0 (Okt. 2026): /etc/stalwart/config.json
+# enthaelt NUR den DataStore (Bootstrap). Listener, Zertifikate, Proxy-Netze,
+# MTA-STS, DKIM, Domains, Konten usw. liegen in der Datenbank und werden im
+# WebUI bzw. per stalwart-cli gepflegt - NICHT in diesem Repo. Die Soll-Werte
+# stehen in docs/mail-cloud-gateway.md, Abschnitt "Stalwart einrichten".
+#
+# Erststart: config.json fehlt -> Bootstrap-Modus, Setup-Assistent auf
+# 127.0.0.1:8080 im Pod, temporaeres Admin-Passwort im Log. Zugriff nur per
+#   kubectl port-forward -n mail deploy/stalwart 8080:8080
+#
+# Netzwege:
+#  - Extern Mail-Protokolle: VPS-HAProxy -> WireGuard -> 10.200.0.2 (dieser Pod)
+#  - Extern HTTPS (DAV/JMAP/Autoconfig/MTA-STS): VPS -> edge-gateway -> Traefik
+#    (websecure-ext) -> Service stalwart:8081
+#  - Intern Admin-UI: https://stalwart.reckeweg.io -> Traefik -> :8081
+# =============================================================================
+---
+# RocksDB (Mails, Blobs, Index, Kalender, Kontakte). Prune=false: ein
+# versehentlich entfernter Manifest-Eintrag darf das Postfach nicht loeschen.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stalwart-data
+  namespace: mail
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 20Gi
+---
+# /etc/stalwart (config.json aus dem Setup-Assistenten). Klein, aber
+# persistent - ohne die Datei startet Stalwart wieder im Bootstrap-Modus.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stalwart-etc
+  namespace: mail
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stalwart
+  namespace: mail
+  labels:
+    app: stalwart
+spec:
+  replicas: 1
+  # RWO-Volumes + RocksDB (nur ein Prozess darf das Verzeichnis oeffnen)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: stalwart
+  template:
+    metadata:
+      labels:
+        app: stalwart
+    spec:
+      # Damit der cert-reloader Stalwart per SIGHUP die Zertifikate neu laden
+      # lassen kann.
+      shareProcessNamespace: true
+      terminationGracePeriodSeconds: 60
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+      initContainers:
+        # Rendert wg0.conf aus Template (ConfigMap) + Private Key (SealedSecret)
+        # in ein emptyDir - so steht der Schluessel nie in einer ConfigMap.
+        - name: render-wg-config
+          image: docker.io/library/busybox:1.37
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              mkdir -p /config/wg_confs
+              key="$(cat /wg-key/private-key)"
+              sed "s|__PRIVATE_KEY__|${key}|" /wg-tpl/wg0.conf.tpl > /config/wg_confs/wg0.conf
+              chmod 600 /config/wg_confs/wg0.conf
+          volumeMounts:
+            - name: wg-config
+              mountPath: /config
+            - name: wg-template
+              mountPath: /wg-tpl
+            - name: wg-key
+              mountPath: /wg-key
+              readOnly: true
+      containers:
+        - name: stalwart
+          # Gepinnt. Stalwart veroeffentlicht ~woechentlich; Upgrades manuell,
+          # siehe docs/upgrades/stalwart.md.
+          image: docker.io/stalwartlabs/stalwart:v1.2.4
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: STALWART_HOSTNAME
+              value: "mail.reckeweg.io"
+            - name: STALWART_PUBLIC_URL
+              value: "https://mail.reckeweg.io"
+          ports:
+            - name: smtp
+              containerPort: 25
+            - name: submissions
+              containerPort: 465
+            - name: submission
+              containerPort: 587
+            - name: imaps
+              containerPort: 993
+            # Klartext-HTTP-Listener fuer Traefik (im WebUI anlegen, siehe Doku).
+            # 8080 bleibt dem Bootstrap-/Recovery-Modus vorbehalten.
+            - name: http
+              containerPort: 8081
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/stalwart
+            - name: etc
+              mountPath: /etc/stalwart
+            - name: certs
+              mountPath: /etc/stalwart-certs
+              readOnly: true
+          # Nur Readiness, bewusst KEINE Liveness: waehrend der Ersteinrichtung
+          # existiert der :8081-Listener noch nicht - eine Liveness-Probe wuerde
+          # den Pod mitten im Setup-Assistenten neu starten.
+          readinessProbe:
+            httpGet:
+              path: /healthz/live
+              port: 8081
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1536Mi
+
+        - name: wireguard
+          image: lscr.io/linuxserver/wireguard:1.0.20260223-r0-ls132
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TZ
+              value: Europe/Berlin
+          securityContext:
+            capabilities:
+              add: ["NET_ADMIN"]
+          volumeMounts:
+            - name: wg-config
+              mountPath: /config
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+
+        - name: cert-reloader
+          image: docker.io/library/busybox:1.37
+          command:
+            - /bin/sh
+            - -c
+            - |
+              last=""
+              while true; do
+                h="$(md5sum /certs/tls.crt 2>/dev/null | cut -d' ' -f1)"
+                if [ -n "$last" ] && [ -n "$h" ] && [ "$h" != "$last" ]; then
+                  if pkill -HUP -x stalwart; then
+                    echo "$(date -Iseconds) Zertifikat geaendert - SIGHUP an stalwart gesendet"
+                  else
+                    echo "$(date -Iseconds) WARNUNG: stalwart-Prozess nicht gefunden"
+                  fi
+                fi
+                last="$h"
+                sleep 600
+              done
+          securityContext:
+            runAsUser: 0
+            capabilities:
+              drop: ["ALL"]
+              add: ["KILL"]
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+          resources:
+            requests:
+              cpu: 1m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: stalwart-data
+        - name: etc
+          persistentVolumeClaim:
+            claimName: stalwart-etc
+        - name: certs
+          secret:
+            secretName: stalwart-tls
+        - name: wg-config
+          emptyDir:
+            medium: Memory
+        - name: wg-template
+          configMap:
+            name: stalwart-wireguard
+        - name: wg-key
+          secret:
+            secretName: stalwart-wireguard
+---
+# ClusterIP: HTTP fuer Traefik, Submission fuer Cluster-Apps (OpenCloud,
+# spaeter Vaultwarden). SMTP/IMAP von aussen kommen NICHT ueber diesen
+# Service, sondern direkt per WireGuard auf 10.200.0.2.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stalwart
+  namespace: mail
+  labels:
+    app: stalwart
+spec:
+  type: ClusterIP
+  selector:
+    app: stalwart
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+    - name: submissions
+      port: 465
+      targetPort: submissions
+    - name: submission
+      port: 587
+      targetPort: submission

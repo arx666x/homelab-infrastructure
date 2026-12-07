@@ -1,0 +1,26 @@
+# =============================================================================
+# OpenCloud EXTERN (ohne VPN, fuer Familie unterwegs UND externe Gaeste)
+# Weg: VPS-HAProxy :443 (SNI cloud.reckeweg.io) -> WireGuard -> edge-gateway
+#      -> Traefik websecure-ext -> Service opencloud:9200
+# Die komplette Anwendung (inkl. eingebautem IDP fuer den Login) muss extern
+# erreichbar sein; Zugriff regeln Konten, Rollen und Link-Passwoerter in
+# OpenCloud selbst.
+# =============================================================================
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: opencloud-external
+  namespace: opencloud
+  labels:
+    app: opencloud
+spec:
+  entryPoints:
+    - websecure-ext
+  routes:
+    - kind: Rule
+      match: Host(`cloud.reckeweg.io`)
+      services:
+        - name: opencloud
+          port: 9200
+  tls:
+    secretName: opencloud-tls
