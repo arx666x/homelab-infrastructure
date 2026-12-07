@@ -21,6 +21,11 @@ spec:
         kubernetes.io/arch: amd64
       domain:
         firmware:
+          # SMBIOS-UUID fest in Git: bis KubeVirt v1.9 hat der "firmware
+          # synchronizer" sie aus dem VM-Namen berechnet und ins Live-Objekt
+          # geschrieben; v1.10 hat ihn entfernt. Bei einem Neuanlegen der VM
+          # bekaeme Windows sonst eine neue Hardware-Identitaet. Wert = Live-Wert.
+          uuid: 7b89da71-981b-52af-92a8-e3c12a0bc30c
           bootloader:
             efi:
               secureBoot: false
