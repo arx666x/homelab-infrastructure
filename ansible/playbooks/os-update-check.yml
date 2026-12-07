@@ -2,16 +2,17 @@
 # os-update-check.yml
 # Deploys a systemd-timer-based OS update check to all k3s nodes and DNS nodes.
 #
-# apt-daily.timer / apt-daily-upgrade.timer are disabled cluster-wide (see
-# update-pi-nodes.yml / update-master-nodes.yml) so updates only land through
-# the controlled update playbooks. That means nothing refreshes the apt cache
-# or reports how many packages are actually pending - this playbook closes
-# that gap:
+# Originally apt-daily.timer / apt-daily-upgrade.timer were disabled
+# cluster-wide so updates only landed through the controlled update playbooks.
+# Since 2026-12-07 auto-updates.yml re-enables them for unattended-upgrades
+# (security + Debian point releases, no kernel/firmware, no reboot). This
+# playbook still reports what is left for the controlled rounds:
 #
 #   - refreshes the apt cache (read-only, no packages are installed)
 #   - counts how many packages an `apt upgrade` would touch
 #   - checks /var/run/reboot-required
-#   - writes both as Prometheus textfile-collector metrics
+#   - reports unattended-upgrades state (enabled, last success, last failure)
+#   - writes everything as Prometheus textfile-collector metrics
 #
 # Metrics land in the same directory node_exporter already scrapes via
 # --collector.textfile.directory:
@@ -20,7 +21,8 @@
 #   - DNS nodes: the standalone node_exporter from dns-exporters.yml
 #
 # Alerting: see additionalPrometheusRulesMap "updates" group in
-# gitops/apps/monitoring.yaml (OSUpdatesPending, OSRebootRequired).
+# gitops/apps/monitoring.yaml (OSUpdatesPending, OSRebootRequired,
+# OSAutoUpgradeStale, OSAutoUpgradeFailed).
 #
 # Usage:
 #   ansible-playbook -i inventory/hosts.ini playbooks/os-update-check.yml
@@ -73,6 +75,21 @@
           REBOOT_REQUIRED=0
           [[ -f /var/run/reboot-required ]] && REBOOT_REQUIRED=1
 
+          # Auto-Updates (auto-updates.yml): aktiv? letzter erfolgreicher Lauf?
+          # Der Stamp wird von apt.systemd.daily nur nach einem ERFOLGREICHEN
+          # unattended-upgrade-Lauf aktualisiert -> veraltet = Fehler/haengt.
+          AUTO_ENABLED=0
+          if systemctl is-enabled --quiet apt-daily-upgrade.timer 2>/dev/null \
+             && apt-config dump APT::Periodic::Unattended-Upgrade 2>/dev/null | grep -q '"1"'; then
+            AUTO_ENABLED=1
+          fi
+          AUTO_LAST_SUCCESS=0
+          UU_STAMP=/var/lib/apt/periodic/unattended-upgrades-stamp
+          [[ -f "$UU_STAMP" ]] && AUTO_LAST_SUCCESS=$(stat -c %Y "$UU_STAMP")
+          AUTO_FAILED=0
+          UU_RESULT=$(systemctl show -p Result --value apt-daily-upgrade.service 2>/dev/null || echo success)
+          [[ -n "$UU_RESULT" && "$UU_RESULT" != "success" ]] && AUTO_FAILED=1
+
           {
             echo "# HELP node_os_updates_pending Number of packages with a pending apt upgrade"
             echo "# TYPE node_os_updates_pending gauge"
@@ -80,6 +97,15 @@
             echo "# HELP node_os_reboot_required Whether the node has a pending reboot (1) or not (0)"
             echo "# TYPE node_os_reboot_required gauge"
             echo "node_os_reboot_required ${REBOOT_REQUIRED}"
+            echo "# HELP node_os_auto_upgrade_enabled Whether unattended-upgrades is active on this node (1) or not (0)"
+            echo "# TYPE node_os_auto_upgrade_enabled gauge"
+            echo "node_os_auto_upgrade_enabled ${AUTO_ENABLED}"
+            echo "# HELP node_os_auto_upgrade_last_success_timestamp_seconds Unix time of the last successful unattended-upgrade run (0 = never)"
+            echo "# TYPE node_os_auto_upgrade_last_success_timestamp_seconds gauge"
+            echo "node_os_auto_upgrade_last_success_timestamp_seconds ${AUTO_LAST_SUCCESS}"
+            echo "# HELP node_os_auto_upgrade_failed Whether the last apt-daily-upgrade.service run failed (1) or not (0)"
+            echo "# TYPE node_os_auto_upgrade_failed gauge"
+            echo "node_os_auto_upgrade_failed ${AUTO_FAILED}"
           } > "$TMPFILE"
 
           chmod 644 "$TMPFILE"

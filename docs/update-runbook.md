@@ -14,6 +14,14 @@ laufen über eigene Ansible-Playbooks unter `ansible/playbooks/`.
 | k3s-Worker (k3s-01a…06a) | `update-pi-nodes.yml` | `worker` | optional | Longhorn-Drain, `serial: 1` |
 | DNS-Nodes (dns01, dns02) | `update-dns-nodes.yml` | `dns` | n/a (kein k3s) | `dig`-Test pro Node, `serial: 1`, `max_fail_percentage: 0` |
 
+> **Seit 2026-12-07 laufen zusätzlich automatische OS-Updates** (unattended-upgrades,
+> Debian-Security + Point-Releases, **ohne** Kernel/Firmware/Raspberry-Pi-Repo und
+> **ohne** Reboot) - siehe [os-auto-updates.md](os-auto-updates.md). Die
+> Playbooks unten bleiben für alles Reboot-pflichtige zuständig, ihre Läufe werden
+> dadurch kleiner. Sie pausieren die Auto-Updates während des Laufs
+> (`tasks/apt-auto-updates-pause.yml`) statt die apt-Timer wie früher dauerhaft
+> abzuschalten.
+
 Alle drei Playbooks aktualisieren das Betriebssystem (apt; das DNS-Playbook zusätzlich Pi-hole) + optional
 Firmware (EEPROM bei Raspberry Pi) und rebooten kontrolliert einen Node nach
 dem anderen. Kein Playbook läuft parallel über mehrere Nodes einer Gruppe.
@@ -21,8 +29,10 @@ dem anderen. Kein Playbook läuft parallel über mehrere Nodes einer Gruppe.
 **Woher weiß ich, ob überhaupt etwas ansteht?** Seit dem OS-Update-Tracking
 (siehe [monitoring-dokumentation.md](monitoring-dokumentation.md#os-update-tracking))
 zeigt Prometheus `node_os_updates_pending` und `node_os_reboot_required` pro
-Node, und Telegram/Mail meldet sich automatisch, wenn Updates seit >3 Tagen
-anstehen oder ein Reboot seit >1h fällig ist. Reines Nachsehen reicht auch:
+Node, und Telegram/Mail meldet sich automatisch, wenn Updates seit >7 Tagen
+anstehen (seit den Auto-Updates nur noch Kernel/Firmware/Pi-Repo/ausgeschlossene
+Pakete, vorher 3 Tage) oder ein Reboot seit >1h fällig ist. Scheitern die
+Auto-Updates selbst, kommen `OSAutoUpgradeStale`/`OSAutoUpgradeFailed`. Reines Nachsehen reicht auch:
 
 ```bash
 kubectl get nodes   # aktuelle k3s-Version pro Node
@@ -61,11 +71,22 @@ k3s-Teil automatisch und macht nur Drain, apt-Upgrade und Reboot:
 kubectl get nodes -o custom-columns='NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion'
 
 # Reine OS-Aktualisierung, kein k3s-Upgrade:
-ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.36.2+k3s1
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1
 ```
 
 (Version durch die tatsächlich installierte ersetzen - `kubectl get nodes`
 oben zeigt sie an.)
+
+> **Bewährt (Runden 2026-11-12 und 2026-12-07):** Master einzeln mit
+> `--limit master01`, dann `master02`, dann `master03` fahren und dazwischen auf
+> 0 degraded Longhorn-Volumes warten. Das Playbook selbst wartet zwischen den
+> Nodes nicht lange genug (2026-11-12: Drain von gmkt-03x lief in den
+> 300-s-Timeout). OS- und k3s-Patch-Upgrade lassen sich im selben Lauf kombinieren.
+>
+> ```bash
+> kubectl -n longhorn-system get volumes.longhorn.io \
+>   -o jsonpath='{range .items[*]}{.status.robustness}{"\n"}{end}' | sort | uniq -c
+> ```
 
 ### Echtes k3s-Upgrade
 
@@ -76,13 +97,13 @@ ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s
 ### Weitere Parameter
 
 ```bash
-ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.36.2+k3s1 --limit master01
-ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.36.2+k3s1 -e skip_os_update=true
-ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.36.2+k3s1 -e etcd_snapshot=false
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 --limit master01
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 -e skip_os_update=true
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 -e etcd_snapshot=false
 ```
 
 Ablauf pro Node: etcd-Quorum-Check → etcd-Snapshot (nur einmal, auf gmkt-01x)
-→ `kubectl drain` → apt-Upgrade → ggf. k3s-Binary tauschen → k3s-Server
+→ `kubectl drain` → Auto-Updates pausieren → apt-Upgrade → ggf. k3s-Binary tauschen → k3s-Server
 neu starten → warten bis Ready + etcd wieder im Quorum → `kubectl uncordon`.
 
 ---
@@ -210,11 +231,17 @@ Playbook zuerst um einen amd64-Pfad ergänzt werden.
 ```bash
 cd ansible
 
-# 1. Master (OS-only, k3s bleibt wie es ist)
-ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.36.2+k3s1
+# 0. Vorab: läuft brew upgrade auf dem Control-Node? (tauscht sonst ansible/kubectl aus)
+pgrep -fl brew
 
-# 2. Worker (OS-only)
-ansible-playbook -i inventory/hosts.ini playbooks/update-pi-nodes.yml
+# 1. Master einzeln (OS + ggf. k3s), dazwischen Longhorn auf healthy warten
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 --limit master01
+#   -> Longhorn-Robustness prüfen (alle healthy), erst dann weiter; ebenso nach master02
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 --limit master02
+ansible-playbook -i inventory/hosts.ini playbooks/update-master-nodes.yml -e k3s_version=v1.37.3+k3s1 --limit master03
+
+# 2. Worker (OS; mit -e k3s_version=... auch k3s)
+ansible-playbook -i inventory/hosts.ini playbooks/update-pi-nodes.yml -e k3s_version=v1.37.3+k3s1
 
 # 3. DNS-Nodes (unabhängig, eigener Zeitpunkt möglich; inkl. Pi-hole-Update)
 ansible-playbook -i inventory/hosts.ini playbooks/update-dns-nodes.yml

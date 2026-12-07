@@ -359,14 +359,18 @@ spec:
               - name: updates
                 interval: 1h
                 rules:
+                  # Seit den Auto-Updates (2026-12-07) bleiben hier nur noch Pakete
+                  # stehen, die bewusst den kontrollierten Update-Runden vorbehalten
+                  # sind (Kernel/Firmware/Raspberry-Pi-Repo/Storage/Netzwerk) ->
+                  # 7 Tage statt 3 als Erinnerung "Update-Runde faellig".
                   - alert: OSUpdatesPending
                     expr: node_os_updates_pending > 0
-                    for: 3d
+                    for: 7d
                     labels:
                       severity: warning
                     annotations:
                       summary: "Ausstehende Updates auf {{ $labels.instance }}"
-                      description: "{{ $labels.instance }} hat seit 3 Tagen {{ $value }} ausstehende Paket-Updates."
+                      description: "{{ $labels.instance }} hat seit 7 Tagen {{ $value }} ausstehende Paket-Updates, die nicht automatisch eingespielt werden (Update-Runde faellig, siehe docs/update-runbook.md)."
 
                   - alert: OSRebootRequired
                     expr: node_os_reboot_required == 1
@@ -376,6 +380,27 @@ spec:
                     annotations:
                       summary: "Reboot erforderlich auf {{ $labels.instance }}"
                       description: "{{ $labels.instance }} meldet seit 1 Stunde /var/run/reboot-required."
+
+                  # Auto-Updates (ansible/playbooks/auto-updates.yml, docs/os-auto-updates.md).
+                  # Der Stamp wird nur nach einem erfolgreichen unattended-upgrade-Lauf
+                  # aktualisiert - Lauf taeglich, also >3 Tage alt = Fehler oder haengt.
+                  - alert: OSAutoUpgradeStale
+                    expr: node_os_auto_upgrade_enabled == 1 and (time() - node_os_auto_upgrade_last_success_timestamp_seconds) > 3 * 86400
+                    for: 6h
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Auto-Updates laufen nicht auf {{ $labels.instance }}"
+                      description: "{{ $labels.instance }}: letzter erfolgreicher unattended-upgrade-Lauf ist laenger als 3 Tage her. Log: /var/log/unattended-upgrades/unattended-upgrades.log"
+
+                  - alert: OSAutoUpgradeFailed
+                    expr: node_os_auto_upgrade_failed == 1
+                    for: 1h
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "apt-daily-upgrade fehlgeschlagen auf {{ $labels.instance }}"
+                      description: "{{ $labels.instance }}: apt-daily-upgrade.service endete mit Fehler. journalctl -u apt-daily-upgrade.service pruefen."
 
               # DNS-Nodes (dns01, spaeter dns02) liegen ausserhalb des k3s-Clusters
               # und werden ueber additionalScrapeConfigs als static targets erfasst

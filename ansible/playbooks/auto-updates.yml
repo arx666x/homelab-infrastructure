@@ -1,0 +1,265 @@
+# auto-updates.yml
+# Automatische OS-Updates per unattended-upgrades auf allen k3s- und DNS-Nodes -
+# OHNE automatischen Reboot. Doku: docs/os-auto-updates.md
+#
+# Was automatisch kommt (Origins-Pattern):
+#   - Debian trixie-security, trixie (Point-Releases), trixie-updates
+# Was NICHT automatisch kommt (bleibt den update-*-nodes Playbooks vorbehalten,
+# die mit Drain/Longhorn-Eviction/Reboot arbeiten):
+#   - komplettes Raspberry-Pi-Foundation-Repo (Kernel linux-image-rpi-*,
+#     raspi-firmware, rpi-eeprom, raspi-utils ...)
+#   - Package-Blacklist unten: Kernel, Bootloader, Microcode, Firmware,
+#     Storage (Longhorn: open-iscsi, nfs, cryptsetup, multipath), Netzwerk
+#     (network-manager, keepalived), Container-Runtimes (docker.io, containerd, runc)
+#
+# Reboot-Signal: KEIN eigenes Telegram-Skript. /var/run/reboot-required wird vom
+# bestehenden os-update-check.yml als node_os_reboot_required exportiert und
+# vom Alert OSRebootRequired ueber Alertmanager nach Telegram/Mail gemeldet.
+# Neu: node_os_auto_upgrade_* Metriken + Alerts OSAutoUpgradeStale/-Failed.
+#
+# Zeitplan: apt-daily-upgrade.timer pro Host fest versetzt (auto_update_schedule),
+# damit nie zwei DNS-Nodes oder zwei Master gleichzeitig Pakete/Dienste tauschen.
+#
+# needrestart: auf "list only" gestellt - Dienste werden NICHT automatisch
+# neu gestartet (k3s, pihole-FTL, keepalived, iscsid ...), neue Libraries
+# greifen beim naechsten geplanten Reboot ueber die Update-Playbooks.
+#
+# Usage:
+#   ansible-playbook -i inventory/hosts.ini playbooks/auto-updates.yml
+#   ansible-playbook -i inventory/hosts.ini playbooks/auto-updates.yml --limit dns01
+#   ansible-playbook -i inventory/hosts.ini playbooks/auto-updates.yml --tags remove
+#
+# Danach einmal os-update-check.yml laufen lassen (Metriken sofort befuellen).
+
+- name: Automatische OS-Updates (unattended-upgrades, ohne Reboot)
+  hosts: k3s_cluster:dns
+  become: true
+  gather_facts: false
+
+  vars:
+    # Lokale Zeit (Europe/Berlin). DNS-Nodes nacheinander, Master nacheinander,
+    # Worker gestaffelt - alles vor dem Arbeitsbeginn, nach dem Backup-Fenster.
+    auto_update_schedule:
+      dns01: "03:00"
+      dns02: "03:40"
+      master01: "04:00"
+      master02: "04:20"
+      master03: "04:40"
+      worker01: "05:00"
+      worker02: "05:10"
+      worker03: "05:20"
+      worker04: "05:30"
+      worker05: "05:40"
+      worker06: "05:50"
+    auto_update_default_time: "05:00"
+
+    auto_update_blacklist:
+      # Kernel / Boot / Microcode / Firmware -> Reboot noetig, nur kontrolliert
+      - "linux-image-.*"
+      - "linux-headers-.*"
+      - "linux-kbuild-.*"
+      - "grub-.*"
+      - "grub2-.*"
+      - "shim-.*"
+      - "intel-microcode"
+      - "amd64-microcode"
+      - "firmware-.*"
+      - "raspi-firmware"
+      - "rpi-eeprom"
+      # Storage (Longhorn-Abhaengigkeiten)
+      - "open-iscsi"
+      - "nfs-common"
+      - "cryptsetup.*"
+      - "multipath-tools"
+      - "nvme-cli"
+      # Netzwerk (Neustart = kurzer Linkverlust -> etcd/VRRP)
+      - "network-manager"
+      - "keepalived"
+      # Container-Runtimes (dns01 hat docker.io; k3s bringt eigenes containerd mit)
+      - "docker.*"
+      - "containerd.*"
+      - "runc"
+
+  tasks:
+
+    - name: unattended-upgrades installieren
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+        update_cache: true
+        lock_timeout: 600
+      tags: [install]
+
+    - name: Periodische apt-Jobs aktivieren (20auto-upgrades)
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          // Verwaltet von ansible/playbooks/auto-updates.yml
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          APT::Periodic::AutocleanInterval "7";
+      tags: [install]
+
+    # Eigene Datei statt 50unattended-upgrades zu ueberschreiben: die 50er ist
+    # ein dpkg-Conffile (sonst Konflikt bei Paket-Updates). "#clear" verwirft die
+    # Listen aus der Debian-Default-Datei, alle anderen Optionen ueberschreiben.
+    - name: unattended-upgrades konfigurieren (52unattended-upgrades-homelab)
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52unattended-upgrades-homelab
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          // Verwaltet von ansible/playbooks/auto-updates.yml - Doku: docs/os-auto-updates.md
+          #clear Unattended-Upgrade::Origins-Pattern;
+          #clear Unattended-Upgrade::Package-Blacklist;
+
+          Unattended-Upgrade::Origins-Pattern {
+              "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+              "origin=Debian,codename=${distro_codename},label=Debian";
+              "origin=Debian,codename=${distro_codename}-updates,label=Debian";
+          };
+
+          // Python-Regex, Match am Paketnamen-Anfang
+          Unattended-Upgrade::Package-Blacklist {
+          {% for p in auto_update_blacklist %}
+              "{{ p }}";
+          {% endfor %}
+          };
+
+          Unattended-Upgrade::Automatic-Reboot "false";
+          Unattended-Upgrade::Remove-Unused-Dependencies "false";
+          Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+          Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+          Unattended-Upgrade::MinimalSteps "true";
+          Unattended-Upgrade::Mail "";
+
+          // Geaenderte Conffiles nie interaktiv nachfragen, lokale Version behalten
+          Dpkg::Options {
+              "--force-confdef";
+              "--force-confold";
+          };
+      tags: [install]
+
+    - name: Verzeichnisse fuer needrestart-Config und Timer-Drop-in anlegen
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /etc/needrestart/conf.d
+        - /etc/systemd/system/apt-daily-upgrade.timer.d
+      tags: [install]
+
+    - name: needrestart auf "nur auflisten" stellen (kein automatischer Dienst-Neustart)
+      ansible.builtin.copy:
+        dest: /etc/needrestart/conf.d/50-homelab.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Verwaltet von ansible/playbooks/auto-updates.yml
+          # Dienste nie automatisch neu starten - das uebernimmt der naechste
+          # kontrollierte Reboot ueber die update-*-nodes Playbooks.
+          $nrconf{restart} = 'l';
+      tags: [install]
+
+    - name: Zeitplan fuer apt-daily-upgrade.timer festlegen (Drop-in)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/apt-daily-upgrade.timer.d/homelab-schedule.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Verwaltet von ansible/playbooks/auto-updates.yml
+          [Timer]
+          OnCalendar=
+          OnCalendar=*-*-* {{ auto_update_schedule[inventory_hostname] | default(auto_update_default_time) }}
+          RandomizedDelaySec=0
+          # NICHT Persistent: sonst holt systemd beim Start des Timers (Rollout,
+          # Resume in den Update-Playbooks, Boot) einen "verpassten" Lauf sofort
+          # nach - auf allen Nodes gleichzeitig (am 2026-12-07 auf dns01+dns02
+          # beim ersten Rollout passiert). Verpasster Tag -> naechster Tag.
+          Persistent=false
+      register: timer_dropin
+      tags: [install]
+
+    - name: systemd neu laden
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: timer_dropin.changed
+      tags: [install]
+
+    - name: apt-daily Timer aktivieren und starten
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+      tags: [install]
+
+    - name: Dry-Run - was wuerde unattended-upgrades jetzt installieren?
+      ansible.builtin.shell: |
+        set -o pipefail
+        unattended-upgrade --dry-run -v 2>&1 | grep -E 'Packages that will be upgraded|kept back|No packages found' || true
+      args:
+        executable: /bin/bash
+      register: uu_dry_run
+      changed_when: false
+      tags: [install, check]
+
+    - name: Dry-Run-Ergebnis / naechster Lauf
+      ansible.builtin.command: systemctl list-timers apt-daily-upgrade.timer --no-pager
+      register: uu_next_run
+      changed_when: false
+      tags: [install, check]
+
+    - name: Zusammenfassung
+      ansible.builtin.debug:
+        msg:
+          - "{{ uu_dry_run.stdout_lines }}"
+          - "{{ uu_next_run.stdout_lines[1] | default('?') }}"
+      tags: [install, check]
+
+    # -------------------------------------------------------------------------
+    # Remove (--tags remove): zurueck zum alten Zustand (Timer aus, Paket bleibt)
+    # -------------------------------------------------------------------------
+
+    - name: apt-daily Timer stoppen und deaktivieren
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+      failed_when: false
+      tags: [never, remove]
+
+    - name: Konfigurationsdateien entfernen
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/apt.conf.d/20auto-upgrades
+        - /etc/apt/apt.conf.d/52unattended-upgrades-homelab
+        - /etc/needrestart/conf.d/50-homelab.conf
+        - /etc/systemd/system/apt-daily-upgrade.timer.d/homelab-schedule.conf
+      tags: [never, remove]
+
+    - name: systemd neu laden (remove)
+      ansible.builtin.systemd:
+        daemon_reload: true
+      tags: [never, remove]
+
+    - name: Hinweis
+      ansible.builtin.debug:
+        msg: "Auto-Updates entfernt. In inventory/group_vars/all.yml auto_updates_enabled auf false setzen, sonst schalten die Update-Playbooks die Timer wieder ein."
+      tags: [never, remove]

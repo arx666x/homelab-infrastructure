@@ -53,6 +53,9 @@
     # PRE-CHECK
     # -------------------------------------------------------------------------
 
+    - name: "[ APT ] Auto-Updates pausieren (Timer anhalten, laufenden Job abwarten)"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-pause.yml
+
     - name: "[ PRE ] apt-Cache aktualisieren"
       become: true
       apt:
@@ -192,6 +195,9 @@
       command: uname -r
       register: new_kernel
       changed_when: false
+
+    - name: "[ APT ] Auto-Updates wieder aufnehmen"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-resume.yml
 
     - name: "[ DONE ] Node abgeschlossen"
       debug:

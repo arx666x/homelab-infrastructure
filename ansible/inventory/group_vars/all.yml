@@ -67,3 +67,8 @@ longhorn_data_path: "/mnt/longhorn"
 # NFS Backup Configuration (Synology)
 nfs_server: "192.168.11.55"
 nfs_backup_path: "/volume1/longhorn-backup"
+
+# Automatische OS-Updates (unattended-upgrades, siehe playbooks/auto-updates.yml
+# und docs/os-auto-updates.md). Steuert auch, ob die update-*-nodes Playbooks
+# die apt-Timer nur pausieren (true) oder wie frueher dauerhaft abschalten (false).
+auto_updates_enabled: true

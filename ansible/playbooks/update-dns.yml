@@ -121,16 +121,8 @@
     # APT UPDATE
     # -------------------------------------------------------------------------
 
-    - name: "[ APT ] apt-daily Timer deaktivieren (falls noch aktiv)"
-      become: true
-      ansible.builtin.systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: false
-      loop:
-        - apt-daily.timer
-        - apt-daily-upgrade.timer
-      ignore_errors: true
+    - name: "[ APT ] Auto-Updates pausieren (Timer anhalten, laufenden Job abwarten)"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-pause.yml
 
     - name: "[ APT ] apt update"
       become: true
@@ -248,6 +240,9 @@
              | regex_findall('keepalived_vrrp_state\{[^}]*\}\s+(\d+)')
              | first | default('unbekannt') }}
           (0=INIT, 1=BACKUP, 2=MASTER)
+
+    - name: "[ APT ] Auto-Updates wieder aufnehmen"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-resume.yml
 
     - name: "[ DONE ] Node abgeschlossen"
       ansible.builtin.debug:

@@ -1,0 +1,34 @@
+# apt-auto-updates-pause.yml
+# Shared by the update-*-nodes playbooks, included right before their own apt run.
+#
+# Before auto-updates (auto-updates.yml) existed, the playbooks simply disabled
+# apt-daily.timer / apt-daily-upgrade.timer for good. With unattended-upgrades
+# active that would silently switch the auto-updates off again, so now:
+#   - auto_updates_enabled=true : timers are only STOPPED for the duration of
+#     the run (stay enabled -> come back after the reboot, or via
+#     apt-auto-updates-resume.yml when no reboot happens)
+#   - auto_updates_enabled=false: old behaviour, timers stopped AND disabled
+# In both cases a still running apt-daily / unattended-upgrade job is waited
+# for, so our own apt run never races it for the dpkg lock (or kills it mid-way).
+
+- name: "[ APT ] apt-daily Timer anhalten (auto_updates_enabled={{ auto_updates_enabled | default(false) }})"
+  become: true
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: "{{ omit if (auto_updates_enabled | default(false) | bool) else false }}"
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
+  failed_when: false
+
+- name: "[ APT ] Laufenden apt-daily / unattended-upgrade Job abwarten (max. 30 min)"
+  become: true
+  ansible.builtin.command: systemctl is-active apt-daily.service apt-daily-upgrade.service
+  register: apt_jobs_active
+  # is-active returns 0 as soon as ONE of the units is active -> wait until rc != 0
+  until: apt_jobs_active.rc != 0
+  retries: 60
+  delay: 30
+  changed_when: false
+  failed_when: false

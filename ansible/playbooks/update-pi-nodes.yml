@@ -205,16 +205,8 @@
     # APT UPDATE
     # -------------------------------------------------------------------------
 
-    - name: "[ APT ] apt-daily Timer deaktivieren (falls noch aktiv)"
-      become: true
-      systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: false
-      loop:
-        - apt-daily.timer
-        - apt-daily-upgrade.timer
-      ignore_errors: true
+    - name: "[ APT ] Auto-Updates pausieren (Timer anhalten, laufenden Job abwarten)"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-pause.yml
 
     - name: "[ APT ] apt update"
       become: true
@@ -558,6 +550,9 @@
         - current_replicas.stdout | int > 0   # Nur warten wenn vor dem Update Replicas da waren
       changed_when: false
       ignore_errors: true
+
+    - name: "[ APT ] Auto-Updates wieder aufnehmen"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-resume.yml
 
     - name: "[ DONE ] Node abgeschlossen"
       debug:

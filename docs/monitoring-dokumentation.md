@@ -160,21 +160,36 @@ und dann `probe_success{target=~"windows-ad-.*"}` über `/api/v1/query`.
 
 ## OS-Update-Tracking
 
-`apt-daily.timer` / `apt-daily-upgrade.timer` sind clusterweit deaktiviert
-(siehe `update-pi-nodes.yml` / `update-master-nodes.yml`), damit Updates nur
-über die kontrollierten Update-Playbooks landen. Das heißt aber auch: ohne
-zusätzlichen Mechanismus aktualisiert sich der apt-Cache nie von selbst und
-niemand sieht, wie viele Updates anstehen.
+Bis 2026-12-07 waren `apt-daily.timer` / `apt-daily-upgrade.timer`
+clusterweit deaktiviert, damit Updates nur über die kontrollierten
+Update-Playbooks landen. Seitdem spielt **unattended-upgrades** Debian-Security
+und Point-Releases selbst ein (ohne Kernel/Firmware/Pi-Repo, ohne Reboot) -
+siehe [os-auto-updates.md](os-auto-updates.md). Für alles Übrige und den
+Reboot-Bedarf braucht es weiterhin eine Sicht auf die Nodes.
 
-`ansible/playbooks/os-update-check.yml` schließt diese Lücke — ein
+`ansible/playbooks/os-update-check.yml` liefert sie — ein
 systemd-Timer (alle 6h) auf jedem k3s- und DNS-Node:
 
 1. `apt-get update` (read-only, installiert nichts)
 2. zählt simulierte Upgrades (`apt-get -s upgrade | grep -c '^Inst '`)
 3. prüft `/var/run/reboot-required`
-4. schreibt beides als node-exporter-Textfile-Collector-Metriken
-   (`node_os_updates_pending`, `node_os_reboot_required`) nach
+4. meldet den Zustand der Auto-Updates (aktiv, letzter erfolgreicher Lauf,
+   letzter Lauf fehlgeschlagen)
+5. schreibt alles als node-exporter-Textfile-Collector-Metriken
+   (`node_os_updates_pending`, `node_os_reboot_required`,
+   `node_os_auto_upgrade_enabled`,
+   `node_os_auto_upgrade_last_success_timestamp_seconds`,
+   `node_os_auto_upgrade_failed`) nach
    `/var/lib/node_exporter/textfile_collector/os_updates.prom`
+
+Alerts (Gruppe `updates` in `gitops/apps/monitoring.yaml`):
+
+| Alert | Bedingung | Wartezeit |
+|-------|-----------|-----------|
+| `OSUpdatesPending` | `node_os_updates_pending > 0` | 7d (bis 2026-12-07: 3d) |
+| `OSRebootRequired` | `node_os_reboot_required == 1` | 1h |
+| `OSAutoUpgradeStale` | Auto-Updates aktiv, letzter Erfolg > 3 Tage | 6h |
+| `OSAutoUpgradeFailed` | `node_os_auto_upgrade_failed == 1` | 1h |
 
 Der Textfile-Collector selbst wird über
 `prometheus-node-exporter.extraArgs` + `extraHostVolumeMounts` in

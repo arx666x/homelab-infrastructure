@@ -292,16 +292,8 @@
     # OS UPDATE (optional)
     # -------------------------------------------------------------------------
 
-    - name: "[ APT ] apt-daily Timer deaktivieren"
-      become: true
-      systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: false
-      loop:
-        - apt-daily.timer
-        - apt-daily-upgrade.timer
-      ignore_errors: true
+    - name: "[ APT ] Auto-Updates pausieren (Timer anhalten, laufenden Job abwarten)"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-pause.yml
       when: not skip_os_update | bool
 
     - name: "[ APT ] apt update"
@@ -551,6 +543,9 @@
       debug:
         msg: "{{ final_nodes.stdout_lines }}"
       run_once: true
+
+    - name: "[ APT ] Auto-Updates wieder aufnehmen"
+      ansible.builtin.include_tasks: tasks/apt-auto-updates-resume.yml
 
     - name: "[ DONE ] Master-Node abgeschlossen"
       debug:
