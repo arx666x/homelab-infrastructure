@@ -13,6 +13,7 @@
 | Datum | Von → Nach | Typ | Ausführung | Status | Begründung | Notiz |
 |---|---|---|---|---|---|---|
 | 2026-12-03 | Ersteinführung: 1.37.5 | — | Manuell | Offen – manueller Eingriff nötig | Initiales Deployment vorbereitet (Branch `claude/vaultwarden-deployment`, `docs/vaultwarden-deployment.md`), noch nicht ausgerollt – Abschluss nach Phase 3 eintragen | Gepinnt auf 1.37.5 (Release 01.11.), cloudflared 2026.10.7 |
+| 2026-12-07 | Ersteinführung: 1.37.5 | — | Manuell | Abgeschlossen | Phase 1 intern ausgerollt (Merge `9e95679`): Pods Running auf gmkt-03x, Zertifikat Ready, `/alive` 200, Postgres 16.15. Pi-hole-Eintrag per `add-dns-entry.yml` | Phase 3 (Cloudflare Tunnel) zurückgestellt – externer Zugriff kommt über Hetzner-VPS-Konzept |
 
 ### Reklassifizierungen (Minor → Major)
 

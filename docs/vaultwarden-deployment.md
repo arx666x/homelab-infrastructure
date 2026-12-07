@@ -154,6 +154,11 @@ Alternativ aus der Patch-Datei: `git switch -c vaultwarden && git am vaultwarden
 
 ### Phase 3 – Externer Zugriff (Cloudflare Tunnel + WAF)
 
+> **Stand 2026-12-07: zurückgestellt.** Externer Zugriff (Vaultwarden, Stalwart, OpenCloud) soll
+> einheitlich über einen Hetzner-VPS laufen; das Konzept wird separat erarbeitet. Bis dahin bleibt
+> Vaultwarden VPN-only, `cloudflared.yaml` bleibt auskommentiert. Die folgenden Schritte nur ausführen,
+> falls doch der Cloudflare-Weg gewählt wird.
+
 Erst **nach** Phase 2.
 
 1. **Tunnel:** Zero Trust Dashboard (`one.dash.cloudflare.com`) → *Networks → Tunnels → Create a tunnel*
