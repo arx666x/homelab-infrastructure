@@ -108,6 +108,9 @@ Alle SealedSecrets nach der Migration:
 | gitea | `gitea-postgresql-secret` | `gitea` | `gitops/config/gitea/postgresql/sealed-postgresql-secret.yaml` |
 | guacamole | `guacamole-db-secret` | `guacamole` | `gitops/config/guacamole/sealed-db-secret.yaml` |
 | guacamole | `guacamole-oidc-secret` | `guacamole` | `gitops/config/guacamole/sealed-oidc-secret.yaml` *(Phase 2 – Keycloak)* |
+| vaultwarden | `vaultwarden-secret` | `vaultwarden` | `gitops/config/vaultwarden/sealed-vaultwarden-secret.yaml` *(Keys `POSTGRES_PASSWORD`, `DATABASE_URL`; `seal-all-secrets.sh vaultwarden`)* |
+| vaultwarden | `vaultwarden-smtp-secret` | `vaultwarden` | `gitops/config/vaultwarden/sealed-smtp-secret.yaml` *(aus `chromeiq-smtp-secret` übernommen)* |
+| vaultwarden | `vaultwarden-cloudflared-secret` | `vaultwarden` | `gitops/config/vaultwarden/sealed-cloudflared-secret.yaml` *(Phase 3, Cloudflare-Tunnel-Token)* |
 | monitoring | `alertmanager-credentials` | `monitoring` | `gitops/config/monitoring/sealed-alertmanager-credentials.yaml` |
 | monitoring | `grafana-admin-secret` | `monitoring` | `gitops/config/monitoring/sealed-grafana-admin-secret.yaml` |
 | windows-ad | `ad-ldaps-pkcs12-password` | `windows-ad` | `gitops/config/windows-ad/sealed-ldaps-pkcs12-password.yaml` |

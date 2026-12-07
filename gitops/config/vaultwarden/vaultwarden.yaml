@@ -1,0 +1,207 @@
+# =============================================================================
+# Vaultwarden - Server, Datenvolumen, Service
+# URL: https://vault.reckeweg.io (intern per Traefik, extern per Cloudflare Tunnel)
+# Doku: docs/vaultwarden-deployment.md
+# =============================================================================
+---
+# /data: nur RSA-Signing-Key, Datei-Anhaenge, Sends, Icon-Cache (die Tresordaten
+# liegen in PostgreSQL). Longhorn-Backup laeuft ueber die RecurringJobs der
+# Gruppe "default" (docs/longhorn-backup-doku.md).
+# Prune=false: ein versehentlich entfernter Manifest-Eintrag darf das Volume
+# nicht per ArgoCD-Prune loeschen.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vaultwarden-data
+  namespace: vaultwarden
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vaultwarden
+  namespace: vaultwarden
+  labels:
+    app: vaultwarden
+spec:
+  replicas: 1
+  # Recreate statt RollingUpdate: RWO-Volume + 1 Replica - bei RollingUpdate
+  # kann der neue Pod auf einem anderen Node landen und haengt dann an
+  # "Multi-Attach error", weil der alte Pod das Longhorn-Volume noch haelt.
+  # Vaultwarden ist ausserdem nicht fuer mehrere Instanzen ausgelegt.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: vaultwarden
+  template:
+    metadata:
+      labels:
+        app: vaultwarden
+    spec:
+      terminationGracePeriodSeconds: 30
+      # Non-root laut Vaultwarden Hardening Guide (uid/gid 1000); dafuer muss
+      # ROCKET_PORT > 1024 sein (siehe env).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+      # Wartet auf PostgreSQL, damit der erste Start (Schema-Migration) nicht
+      # in einer CrashLoop-Backoff-Schleife landet.
+      initContainers:
+        - name: wait-for-db
+          image: docker.io/library/postgres:16-alpine
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until pg_isready -h vaultwarden-postgresql -p 5432 -U vaultwarden; do
+                echo "Warte auf vaultwarden-postgresql ..."
+                sleep 3
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: vaultwarden
+          # Gepinnt, KEIN :latest. Bewusst nicht im upgrade-agent registriert -
+          # siehe docs/upgrades/vaultwarden.md (Patch-Releases brachten
+          # Breaking Changes).
+          image: vaultwarden/server:1.37.5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ROCKET_PORT
+              value: "8080"
+            - name: DOMAIN
+              value: "https://vault.reckeweg.io"   # exakt, auch fuer Passkeys/WebAuthn
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-secret
+                  key: DATABASE_URL
+            # --- PHASE-STEUERUNG (docs/vaultwarden-deployment.md) ---
+            # Phase 1: "true", solange die Accounts angelegt werden (nur intern
+            # erreichbar!). Phase 2: auf "false" setzen und committen - VOR
+            # dem Cloudflare Tunnel.
+            - name: SIGNUPS_ALLOWED
+              value: "true"
+            - name: INVITATIONS_ALLOWED
+              value: "true"
+            # Kein ADMIN_TOKEN gesetzt => Admin-Panel (/admin) ist deaktiviert.
+            # Bewusst: Einstellungen aus dem Panel landen in /data/config.json
+            # und uebersteuern diese env-Variablen (GitOps-Drift).
+            # Passwort-Hints nicht auf der Login-Seite anzeigen
+            - name: SHOW_PASSWORD_HINT
+              value: "false"
+            # --- SMTP (Einladungen, Notfallzugriff, 2FA-Mails) ---
+            - name: SMTP_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-smtp-secret
+                  key: host
+            - name: SMTP_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-smtp-secret
+                  key: port
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-smtp-secret
+                  key: username
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-smtp-secret
+                  key: password
+            - name: SMTP_FROM
+              valueFrom:
+                secretKeyRef:
+                  name: vaultwarden-smtp-secret
+                  key: from-address
+            # Port 587 => starttls, Port 465 => force_tls
+            - name: SMTP_SECURITY
+              value: "starttls"
+            - name: SMTP_FROM_NAME
+              value: "Familien-Tresor"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            httpGet:
+              path: /alive
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /alive
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /alive
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: vaultwarden-data
+---
+# Port 80 am Service, damit die Tunnel-Route und der Ingress die uebliche
+# URL nutzen koennen; der Container lauscht non-root auf 8080.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vaultwarden
+  namespace: vaultwarden
+  labels:
+    app: vaultwarden
+spec:
+  type: ClusterIP
+  selector:
+    app: vaultwarden
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

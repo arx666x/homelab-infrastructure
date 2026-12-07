@@ -1,0 +1,86 @@
+# =============================================================================
+# Logischer PostgreSQL-Dump (pg_dump -Fc) fuer Vaultwarden
+#
+# Zusaetzlich zum Longhorn-Backup (crash-konsistenter Block-Snapshot) ein
+# konsistenter, restore-barer Dump. Laeuft taeglich 02:15 Uhr - vor dem
+# taeglichen Longhorn-Backup (03:00) bzw. dem woechentlichen (So 02:00 + Dump
+# vom Vortag), sodass der Dump im Longhorn-Backup des Dump-Volumes steckt.
+# Aufbewahrung: 14 Tage auf dem PVC vaultwarden-pgdump.
+# Restore: docs/vaultwarden-deployment.md, Abschnitt "Restore".
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vaultwarden-pgdump
+  namespace: vaultwarden
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vaultwarden-pgdump
+  namespace: vaultwarden
+spec:
+  schedule: "15 2 * * *"
+  timeZone: "Europe/Berlin"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            fsGroup: 999
+          containers:
+            - name: pgdump
+              image: docker.io/library/postgres:16-alpine
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: vaultwarden-secret
+                      key: POSTGRES_PASSWORD
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  out="/dump/vaultwarden-$(date +%Y%m%d-%H%M%S).dump"
+                  pg_dump -h vaultwarden-postgresql -U vaultwarden -d vaultwarden -Fc -f "${out}.tmp"
+                  # Plausibilitaet: Archiv muss lesbar sein, sonst Job fehlschlagen lassen
+                  pg_restore -l "${out}.tmp" > /dev/null
+                  mv "${out}.tmp" "${out}"
+                  find /dump -name 'vaultwarden-*.dump' -mtime +14 -delete
+                  ls -lh /dump
+              volumeMounts:
+                - name: dump
+                  mountPath: /dump
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+          volumes:
+            - name: dump
+              persistentVolumeClaim:
+                claimName: vaultwarden-pgdump

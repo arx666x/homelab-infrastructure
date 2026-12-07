@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vaultwarden
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: vaultwarden
+  # Bewusst KEIN resources-finalizer: Das Loeschen der Application soll den
+  # Passwort-Tresor (PVCs, Datenbank) nicht kaskadierend mitloeschen.
+spec:
+  project: default
+  source:
+    repoURL: git@git.reckeweg.io:achim/homelab-infrastructure.git
+    targetRevision: HEAD
+    path: gitops/config/vaultwarden
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: vaultwarden
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        maxDuration: 2m
+  ignoreDifferences:
+    # Kubernetes echoed apiVersion/kind/volumeMode/status in das eingebettete
+    # PVC-Template des StatefulSets - gleiche Loesung wie bei chromeiq.
+    - group: apps
+      kind: StatefulSet
+      name: vaultwarden-postgresql
+      namespace: vaultwarden
+      jsonPointers:
+        - /spec/volumeClaimTemplates
