@@ -122,9 +122,11 @@ Gilt für k3s-Nodes UND die DNS-Nodes (dns01, später dns02) — siehe
 | `DnsNodeDown` | `up{job="dns-node-exporter"} == 0` | critical | 2m |
 | `KeepalivedExporterDown` | `up{job="dns-keepalived-exporter"} == 0` | warning | 5m |
 
-`DnsNodeDown` ist critical, weil dns01 aktuell der einzige DNS/Pi-hole-Node
-ist (dns02 noch nicht provisioniert) — kein Failover, ein Ausfall betrifft
-sofort das gesamte Netz. `KeepalivedExporterDown` sagt nur etwas über das
+`DnsNodeDown` ist critical: dns01 und dns02 teilen sich per keepalived die
+VIP, ein Ausfall eines Nodes bleibt aber ein Single-Point-of-Failure-Risiko.
+Hinweis: dns02 lief seit 2026-08-26, war aber bis 2026-12-07 **nicht** als
+Scrape-Ziel eingetragen (kein Alert, keine OS-Metriken) - jetzt in
+`additionalScrapeConfigs` für beide Exporter. `KeepalivedExporterDown` sagt nur etwas über das
 Monitoring selbst aus, nicht über den VRRP-Status (siehe unten).
 
 ### Windows-DC-Alerts (seit 2026-10-26)

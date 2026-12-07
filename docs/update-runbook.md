@@ -85,8 +85,12 @@ oben zeigt sie an.)
 >
 > ```bash
 > kubectl -n longhorn-system get volumes.longhorn.io \
->   -o jsonpath='{range .items[*]}{.status.robustness}{"\n"}{end}' | sort | uniq -c
+>   -o jsonpath='{range .items[*]}{.status.state}:{.status.robustness}{"\n"}{end}' | sort | uniq -c
 > ```
+>
+> `detached:unknown` ist normal (nicht eingehängte Volumes, z.B. Backup-PVCs von
+> CronJobs wie `vaultwarden-pgdump`) und kein Grund zu warten - nur
+> `attached:degraded` zählt.
 
 ### Echtes k3s-Upgrade
 
