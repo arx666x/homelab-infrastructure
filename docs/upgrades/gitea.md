@@ -250,36 +250,39 @@ kubectl get pods -n gitea -l app.kubernetes.io/name=act-runner
   Wichtig: erst patchen, wenn ArgoCDs Soll-Stand bereits der korrigierte Commit ist — sonst
   schreibt selfHeal den Key sofort zurück (genau das passierte beim ersten Versuch).
 
-## Offene Punkte (beim nächsten Upgrade mit erledigen)
+## pack-Tuning gegen RAM-Spitzen (erledigt 2026-12-09)
 
-- **`pack`-Tuning gegen RAM-Spitzen beim Klonen großer Repos.** Am 2026-08-31 wurde Gitea
-  mehrfach OOMKilled (`exitCode 137`, 4 Restarts): kein Leak — die Baseline liegt konstant bei
-  ~150Mi, der Verbrauch springt in unter einer Minute von 128Mi auf ~1006Mi und fällt sofort
-  zurück. Auslöser ist der `mirror-to-github`-Workflow, der bei **jedem** Push ein
-  `git clone --mirror` macht; Gitea bedient das mit `git upload-pack`/`pack-objects` im eigenen
-  Container-cgroup. `pack-objects` liest `nproc`, sieht alle 16 Node-CPUs und startet
-  entsprechend viele Threads mit unbegrenztem Delta-Window. Größte Repos:
-  `susann/redesign.git` ~935Mi, `achim/seri.2026.git` ~713Mi.
+**Vorgeschichte:** Gitea lief wiederholt in OOMKilled, jeweils bei Push-/Fetch-Bursts auf
+großen Repos (`susann/redesign.git`, `achim/seri.2026.git`): am 2026-08-31 mit 1Gi, am
+2026-11-08 mit 2Gi und am 2026-12-09 mit 3Gi Limit (7 Pushes auf `susann/redesign` in ~90 s,
+jeder löst per `mirror-to-github` ein `git clone --mirror` aus). Kein Leak, sondern
+`pack-objects`, das alle Node-CPUs als Threads nutzt und ein unbegrenztes Delta-Window hat.
 
-  **Sofortmaßnahme (erledigt, Commit `d42d803`):** Limit 1Gi → 2Gi, Request 256Mi → 512Mi.
-  Nachgemessen mit der echten Last (`git clone --mirror` von `seri.2026`): Peak 828Mi, keine
-  Restarts. Reicht damit für den Ist-Zustand.
+**Umsetzung (Commit `9ce87ac`):** in `gitops/config/gitea/values.yaml`
 
-  **Offen:** die Spitze an der Wurzel deckeln statt nur Kopfraum zu geben —
-  `pack.threads=2`, `pack.windowMemory=64m`, `pack.deltaCacheSize=128m`. Der direkte Weg über
-  eine `[git.config]`-Sektion in `values.yaml` hat am 2026-09-01 Gitea zweimal lahmgelegt
-  (siehe Stolperfallen); die Escape-Variante `pack_0X2E_threads` ist plausibel, **aber
-  ungetestet**. Deshalb bewusst zurückgestellt: nicht isoliert deployen, sondern **beim
-  nächsten ohnehin anstehenden Gitea-Upgrade** mit anhängen — da ist das Wartungsfenster,
-  das DB-Backup und der GitHub-Values-Fallback sowieso vorbereitet. Vorher am Image
-  verifizieren, dass `environment-to-ini` das `_0X2E_` auch im Key dekodiert, z.B.:
-  ```bash
-  kubectl -n gitea exec deploy/gitea -c gitea -- env \
-    GITEA__GIT_0X2E_CONFIG__PACK_0X2E_THREADS=2 gitea help >/dev/null
-  # bzw. Testcontainer mit dem Chart-Init-Script, NICHT direkt in main mergen
-  ```
-  Wird das Tuning wirksam, kann das Limit bei 2Gi bleiben (Sicherheitspuffer) oder später
-  wieder gesenkt werden.
+```yaml
+gitea:
+  config:
+    git.config:
+      pack_0X2E_threads: 2
+      pack_0X2E_windowMemory: 64m
+      pack_0X2E_deltaCacheSize: 128m
+```
+
+Die Punkte im **Key** müssen als `_0X2E_` escaped werden. Das `config_environment.sh` des Charts
+exportiert jeden Key als `GITEA__GIT_0X2E_CONFIG__<KEY>`, und ein `.` im Bash-Bezeichner bricht
+`init-app-ini` (Crash vom 2026-09-01). Verifiziert vor dem Deploy:
+- `helm template` mit Chart 12.7.0: einziger Diff ist das Inline-File `git.config`
+- Export-Funktion des Chart-Scripts lokal mit bash 5 ausgeführt: escapte Keys ok, `pack.threads`
+  reproduziert exakt „kein gültiger Bezeichner“
+- `modules/setting/config_env.go` (v1.27.0): `_0X2E_` wird auch im Key dekodiert →
+  `[git.config] PACK.THREADS=2` (git-Keys sind case-insensitiv)
+
+**Ergebnis:** Deploy direkt nach der Reboot-Runde vom 2026-12-09, Pod startete im ersten Anlauf,
+das `init-app-ini`-Log zeigt die drei Keys. 3× `git clone --mirror` von `seri.2026` direkt
+hintereinander: kein Restart, `kubectl top` max. 1072Mi Working Set (inkl. Page-Cache, die
+reine RSS war mit eingeschränktem kubectl nicht messbar). Limit vorerst bei 3Gi gelassen.
+Senkung auf 2Gi erst, wenn in Grafana über ein paar Wochen keine RSS-Spitzen >1,5Gi mehr auftauchen.
 
 ## Rollback-Plan
 
