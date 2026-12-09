@@ -73,7 +73,7 @@ spec:
                     values: [amd64]
       containers:
         - name: ciq-mcp
-          image: gitea.reckeweg.io/achim/ciq-mcp:0.4.3
+          image: gitea.reckeweg.io/achim/ciq-mcp:0.5.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
