@@ -22,7 +22,7 @@ data:
 
     [Peer]
     # VPS-Public-Key: Ausgabe von ansible/playbooks/mail-gateway.yml
-    PublicKey = REPLACE_WITH_VPS_PUBLIC_KEY
+    PublicKey = 9KSq/PAD9TX44vhX7WQUUJooinksgxANn8tW8qnE+SQ=
     Endpoint = 167.235.146.134:51820
     # Nur der VPS - dieser Peer routet NICHTS ins Internet.
     AllowedIPs = 10.200.0.1/32

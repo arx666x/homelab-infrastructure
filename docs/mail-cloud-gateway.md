@@ -308,10 +308,18 @@ Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach de
 **Synology (DSM → SAN Manager), Übergangsspeicher:**
 
 1. LUN `opencloud` anlegen (Thin Provisioning, Größe = `spec.capacity` in `storage-synology.yaml`, Default 500 GiB).
-2. Target `opencloud` anlegen, LUN zuordnen, **CHAP** aktivieren (Benutzername frei wählbar, z. B.
-   `k3s-opencloud`; das Passwort erzeugt gleich das Seal-Skript), „mehrere Sitzungen“ **aus**.
+2. Target anlegen, LUN zuordnen, **CHAP** aktivieren (Benutzername frei wählbar, z. B.
+   `opencloud`; das Passwort erzeugt das Seal-Skript – also Schritt 4 **zuerst** ausführen), „mehrere Sitzungen“ **aus**.
 3. IQN des Targets und LUN-Nummer in `gitops/config/opencloud/storage-synology.yaml` eintragen.
-   Kontrolle von einem Node: `sudo iscsiadm -m discovery -t st -p 192.168.11.55`.
+   Kontrolle von einem Node: `sudo iscsiadm -m discovery -t st -p 192.168.11.55` (danach den
+   Node-Eintrag mit `iscsiadm -m node -T <iqn> -o delete` wieder löschen).
+
+> **DSM 7.1.1 (DiskStation, kein 7.2 mehr möglich) – Erfahrungen 2026-12-09:** Namen mit `-` werden
+> abgelehnt (CHAP-Benutzer daher `opencloud`); das Target heißt automatisch `Target-1`
+> (IQN `iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025`); der Target-Dialog hat nur den
+> Reiter „Zuordnen“, eine LUN-Nummer wird nicht angezeigt (erste zugeordnete LUN = `1`), einen
+> Schalter „mehrere Sitzungen“ gibt es dort nicht. Port 3260 war erst offen, nachdem das Target
+> aktiviert war (vorher `Connection refused`).
 4. Stalwart-Konto `cloud@reckeweg.io` muss existieren (5.5 Schritt 10), dann:
 
    ```bash

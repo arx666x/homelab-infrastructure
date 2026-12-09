@@ -36,9 +36,8 @@ spec:
     name: opencloud-data
   iscsi:
     targetPortal: 192.168.11.55:3260
-    # TODO: echte IQN aus DSM -> SAN Manager -> iSCSI -> Target kopieren
-    iqn: iqn.2000-01.com.synology:diskstation.opencloud.REPLACE_ME
-    lun: 1                    # TODO: LUN-Nummer im Target-Mapping (DSM zeigt sie an; pruefen per iscsiadm, s. Doku)
+    iqn: iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025
+    lun: 1                    # Synology: erste zugeordnete LUN = 1 (DSM 7.1 zeigt keine Nummer an)
     fsType: ext4
     readOnly: false
     chapAuthSession: true

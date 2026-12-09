@@ -35,7 +35,7 @@ data:
 
     [Peer]
     # VPS-Public-Key: Ausgabe von ansible/playbooks/mail-gateway.yml
-    PublicKey = REPLACE_WITH_VPS_PUBLIC_KEY
+    PublicKey = 9KSq/PAD9TX44vhX7WQUUJooinksgxANn8tW8qnE+SQ=
     Endpoint = 167.235.146.134:51820
     # 0.0.0.0/0, damit ausgehende Mails an beliebige Ziel-MX durch den Tunnel
     # duerfen; welche Pakete wirklich hinein gehen, entscheidet das ip rule oben.

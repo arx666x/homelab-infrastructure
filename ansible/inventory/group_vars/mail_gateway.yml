@@ -10,8 +10,8 @@ wg_vps_address: "10.200.0.1/24"
 #   ./gitops/sealed-secrets/seal-all-secrets.sh mail   (Stalwart, 10.200.0.2)
 #   ./gitops/sealed-secrets/seal-all-secrets.sh edge   (Edge-Gateway, 10.200.0.3)
 # ausgegeben. Public Keys sind kein Geheimnis.
-wg_peer_stalwart_pubkey: "REPLACE_WITH_STALWART_PUBLIC_KEY"
-wg_peer_edge_pubkey: "REPLACE_WITH_EDGE_PUBLIC_KEY"
+wg_peer_stalwart_pubkey: "V2//zZBjIfgcUMZk3JyKOnrBhzyzhaanP6V9yQJPTz8="
+wg_peer_edge_pubkey: "T0FZKCXEoYbwc1Yk7h7KsIwQrZ3Ay7TDKJCBbCkgFh8="
 wg_peer_stalwart_ip: "10.200.0.2"
 wg_peer_edge_ip: "10.200.0.3"
 

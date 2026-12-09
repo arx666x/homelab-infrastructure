@@ -275,8 +275,9 @@ seal_opencloud() {
   if kubectl get secret opencloud-smtp-secret -n opencloud &>/dev/null; then
     seal_from_cluster "opencloud-smtp-secret" "opencloud" "$out/sealed-smtp-secret.yaml"
   else
-    info "SMTP-Konto in Stalwart fuer OpenCloud (z.B. username=cloud@reckeweg.io,"
-    info "from-address='Familien-Cloud <cloud@reckeweg.io>'):"
+    info "SMTP-Konto in Stalwart fuer OpenCloud (Konto wird spaeter in Stalwart angelegt)."
+    info "Eingaben: username -> cloud@reckeweg.io | password -> neues Passwort, spaeter"
+    info "identisch in Stalwart vergeben | from-address -> Familien-Cloud <cloud@reckeweg.io>"
     seal_new "opencloud-smtp-secret" "opencloud" "$out/sealed-smtp-secret.yaml" \
       "username" "password" "from-address"
   fi
@@ -287,7 +288,7 @@ seal_opencloud() {
     seal_from_cluster "opencloud-iscsi-chap" "opencloud" "$out/sealed-iscsi-chap-secret.yaml"
   else
     local chap_user chap_pw
-    read -rp "  iSCSI-CHAP-Benutzername (wie im DSM-Target, z.B. k3s-opencloud): " chap_user
+    read -rp "  iSCSI-CHAP-Benutzername (wie im DSM-Target, z.B. opencloud; DSM 7.1 erlaubt keinen Bindestrich): " chap_user
     chap_pw="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
     kubectl create secret generic "opencloud-iscsi-chap" \
       --namespace="opencloud" \
