@@ -73,6 +73,10 @@ spec:
               containerPort: 8444
           securityContext:
             runAsNonRoot: true
+            # Image-User "haproxy" ist nicht numerisch -> kubelet kann
+            # runAsNonRoot sonst nicht pruefen (CreateContainerConfigError)
+            runAsUser: 99
+            runAsGroup: 99
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]

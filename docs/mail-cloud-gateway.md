@@ -305,29 +305,81 @@ Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach de
 
 ### 5.6 OpenCloud einrichten
 
-**Synology (DSM → SAN Manager), Übergangsspeicher:**
+**Synology (DiskStation, DSM 7.1.1), Übergangsspeicher – Schritt für Schritt**
 
-1. LUN `opencloud` anlegen (Thin Provisioning, Größe = `spec.capacity` in `storage-synology.yaml`, Default 500 GiB).
-2. Target anlegen, LUN zuordnen, **CHAP** aktivieren (Benutzername frei wählbar, z. B.
-   `opencloud`; das Passwort erzeugt das Seal-Skript – also Schritt 4 **zuerst** ausführen), „mehrere Sitzungen“ **aus**.
-3. IQN des Targets und LUN-Nummer in `gitops/config/opencloud/storage-synology.yaml` eintragen.
-   Kontrolle von einem Node: `sudo iscsiadm -m discovery -t st -p 192.168.11.55` (danach den
-   Node-Eintrag mit `iscsiadm -m node -T <iqn> -o delete` wieder löschen).
+Die DiskStation läuft auf DSM 7.1.1-42962 und kann nicht auf 7.2 aktualisiert werden (zu alt). Die
+Anleitung ist genau so am 2026-12-09 durchgeführt worden. Reihenfolge einhalten: **erst das Seal-Skript,
+dann das DSM**, weil das Skript das CHAP-Passwort erzeugt.
 
-> **DSM 7.1.1 (DiskStation, kein 7.2 mehr möglich) – Erfahrungen 2026-12-09:** Namen mit `-` werden
-> abgelehnt (CHAP-Benutzer daher `opencloud`); das Target heißt automatisch `Target-1`
-> (IQN `iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025`); der Target-Dialog hat nur den
-> Reiter „Zuordnen“, eine LUN-Nummer wird nicht angezeigt (erste zugeordnete LUN = `1`), einen
-> Schalter „mehrere Sitzungen“ gibt es dort nicht. Port 3260 war erst offen, nachdem das Target
-> aktiviert war (vorher `Connection refused`).
-4. Stalwart-Konto `cloud@reckeweg.io` muss existieren (5.5 Schritt 10), dann:
+| Wert | Ist-Stand 2026-12-09 |
+|---|---|
+| Portal | `192.168.11.55:3260` (`diskstation.reckeweg.io`) |
+| Target | `Target-1` (Name von DSM vergeben) |
+| IQN | `iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025` |
+| LUN | `opencloud`, 500 GB, Thin Provisioning, LUN-Nummer `1` |
+| CHAP | Benutzer `opencloud`, Passwort nur im SealedSecret `opencloud-iscsi-chap` und im DSM |
+
+**Schritt 1 – Secrets versiegeln (Terminal, Repo-Root):**
+
+```bash
+bash gitops/sealed-secrets/seal-all-secrets.sh opencloud
+```
+
+| Abfrage | Eingabe |
+|---|---|
+| `opencloud-secret / admin-password` (verdeckt) | Passwort für den OpenCloud-Benutzer `admin` → in Vaultwarden ablegen |
+| `opencloud-smtp-secret / username` | `cloud@reckeweg.io` (nur die Adresse, kein `username=` davor) |
+| `opencloud-smtp-secret / password` (verdeckt) | neues Passwort; **dasselbe** später beim Anlegen des Stalwart-Kontos `cloud@reckeweg.io` vergeben → Vaultwarden |
+| `opencloud-smtp-secret / from-address` | `Familien-Cloud <cloud@reckeweg.io>` (mit spitzen Klammern, ohne Anführungszeichen) |
+| CHAP-Benutzername | `opencloud` (**kein Bindestrich** – DSM 7.1 lehnt `-` ab) |
+
+Am Ende zeigt das Skript **einmalig** ein 16-stelliges CHAP-Passwort → Fenster offen lassen.
+
+**Schritt 2 – Target und LUN im DSM:**
+
+1. DSM-Hauptmenü → **SAN Manager** → links **iSCSI** → oben **Erstellen**.
+2. Target: Name lässt DSM 7.1 nur ohne Sonderzeichen zu; der Vorschlag `Target-1` ist in Ordnung.
+   **IQN abschreiben.**
+3. **CHAP aktivieren** anhaken: Benutzername `opencloud`, Passwort aus Schritt 1. **Kein** Mutual CHAP.
+4. „Neue LUN erstellen und zuordnen“: Name `opencloud`, Speicherort = Volume, Kapazität `500` GB,
+   Speicherplatzzuweisung **Thin Provisioning** (gibt es nur Thick: auch ok, dann ist der Platz sofort
+   belegt). Fertigstellen.
+5. Das Target muss **aktiviert** sein. Solange es das nicht ist, lehnt die DiskStation Port 3260 mit
+   `Connection refused` ab.
+6. Kontrolle: Target markieren → **Bearbeiten**. DSM 7.1 zeigt dort nur den Reiter **„Zuordnen“** mit der
+   LUN `opencloud` – **ohne Nummer**. Die erste zugeordnete LUN eines Synology-Targets ist `1`.
+   Einen Schalter „mehrere Sitzungen“ gibt es in diesem Dialog nicht; der Default (aus) ist richtig.
+
+> Passwort vergessen/falsch? Im DSM unter Target → **Bearbeiten** ein neues CHAP-Passwort (12–16 Zeichen,
+> Buchstaben/Ziffern) setzen und nur das CHAP-Secret neu versiegeln:
+>
+> ```bash
+> read -rp "CHAP-User: " u; read -rsp "CHAP-Passwort: " p; echo
+> kubectl create secret generic opencloud-iscsi-chap -n opencloud --type=kubernetes.io/iscsi-chap \
+>   --from-literal=node.session.auth.username="$u" --from-literal=node.session.auth.password="$p" \
+>   --dry-run=client -o json | kubeseal --cert gitops/sealed-secrets/pub-cert.pem --format yaml \
+>   > gitops/config/opencloud/sealed-iscsi-chap-secret.yaml; unset p
+> ```
+>
+> Danach committen/pushen; läuft der Pod schon, `kubectl rollout restart deploy/opencloud -n opencloud`.
+
+**Schritt 3 – Werte ins Repo und prüfen:**
+
+1. IQN und LUN-Nummer in `gitops/config/opencloud/storage-synology.yaml` (`iscsi.iqn`, `iscsi.lun`) eintragen,
+   bei abweichender Größe auch `spec.capacity`.
+2. Erreichbarkeit aus VLAN 20 von einem Node (ohne Login, nur Discovery):
 
    ```bash
-   ./gitops/sealed-secrets/seal-all-secrets.sh opencloud
+   cd ansible
+   ansible master01 -i inventory/hosts.ini -b -m command -a "iscsiadm -m discovery -t st -p 192.168.11.55"
+   # erwartet: 192.168.11.55:3260,1 iqn.2000-01.com.synology:diskstation.Target-1.…
+   ansible master01 -i inventory/hosts.ini -b -m command -a "iscsiadm -m node -T <iqn> -o delete"
+   cd ..
    ```
 
-   fragt Admin-Passwort, SMTP-Zugang und CHAP-Benutzer ab und **zeigt das CHAP-Passwort einmalig an** →
-   sofort im DSM-Target eintragen.
+   Den Discovery-Eintrag wieder löschen, sonst versucht der Node beim Booten einen Login ohne CHAP.
+3. Die LUN-Nummer bestätigt sich erst beim ersten Start des OpenCloud-Pods: falsche Nummer →
+   Pod hängt in `ContainerCreating`, Event `could not find disk` (siehe 6.5).
 
 **In OpenCloud** (`https://cloud.reckeweg.io`, Benutzer `admin`):
 
