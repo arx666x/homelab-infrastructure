@@ -161,6 +161,19 @@ spec:
         - name: wireguard
           image: lscr.io/linuxserver/wireguard:1.0.20260223-r0-ls132
           imagePullPolicy: IfNotPresent
+          # s6-overlay (/init) laeuft nur als PID 1 - wegen shareProcessNamespace
+          # ist das hier der pause-Container ("s6-overlay-suexec: fatal: can only
+          # run as pid 1"). Daher /init umgehen und wg-quick direkt starten.
+          # "down" zuerst: wg0 ueberlebt Container-Neustarts im Pod-Netns.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              conf=/config/wg_confs/wg0.conf
+              wg-quick down "$conf" 2>/dev/null || true
+              wg-quick up "$conf" || exit 1
+              trap 'wg-quick down "$conf"; exit 0' TERM INT
+              while true; do sleep 3600 & wait $!; done
           env:
             - name: TZ
               value: Europe/Berlin
