@@ -80,6 +80,19 @@ gitea:
       # Alternativ: https://gitea.reckeweg.io für vollständig self-hosted
       DEFAULT_ACTIONS_URL: github
 
+    # pack-Tuning gegen RAM-Spitzen bei upload-pack/pack-objects (OOMKills am
+    # 31.08., 08.11. und 09.12. bei Push-Bursts auf susann/redesign).
+    # Punkte im Key MUESSEN als _0X2E_ escaped werden: config_environment.sh
+    # exportiert GITEA__GIT_0X2E_CONFIG__<KEY> per Bash, ein '.' im Key ist kein
+    # gueltiger Identifier -> init-app-ini CrashLoopBackOff (2026-09-01).
+    # `gitea config edit-ini --apply-env` dekodiert _0X2E_ auch im Key
+    # (modules/setting/config_env.go, v1.27.0) -> [git.config] PACK.THREADS=2;
+    # git-Config-Keys sind case-insensitiv.
+    git.config:
+      pack_0X2E_threads: 2
+      pack_0X2E_windowMemory: 64m
+      pack_0X2E_deltaCacheSize: 128m
+
     log:
       MODE: console
       LEVEL: Info
