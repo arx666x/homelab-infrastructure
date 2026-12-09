@@ -1,0 +1,38 @@
+# =============================================================================
+# Stalwart: Ingress nur von Traefik (HTTP) und von den Apps, die Mails
+# verschicken (Submission). Der Mail-Verkehr vom VPS kommt durch den
+# WireGuard-Tunnel IM Pod an (wg0) und ist von NetworkPolicies nicht betroffen;
+# die WireGuard-UDP-Pakete selbst sind Antworten auf ausgehenden Verkehr
+# (established) und werden durchgelassen.
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stalwart-ingress
+  namespace: mail
+spec:
+  podSelector:
+    matchLabels:
+      app: stalwart
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8081
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencloud
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vaultwarden
+      ports:
+        - port: 465
+          protocol: TCP
+        - port: 587
+          protocol: TCP

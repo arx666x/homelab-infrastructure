@@ -1,0 +1,16 @@
+#!/bin/sh
+# {{ ansible_managed }} - ansible/playbooks/mail-gateway.yml
+# Laedt aggregierte Laender-Netzlisten (IPv4+IPv6) von ipdeny.com und
+# aktualisiert /etc/haproxy/geo-allow.lst atomar. Bei Download-Fehlern bleibt
+# die alte Liste stehen (lieber veraltet als leer = alles gesperrt).
+set -eu
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
+for cc in {{ geo_allow_countries | join(' ') }}; do
+  curl -fsS --max-time 60 "https://www.ipdeny.com/ipblocks/data/aggregated/${cc}-aggregated.zone" >> "$TMP"
+  curl -fsS --max-time 60 "https://www.ipdeny.com/ipv6/ipaddresses/aggregated/${cc}-aggregated.zone" >> "$TMP"
+done
+# Plausibilitaet: mindestens 100 Netze
+[ "$(wc -l < "$TMP")" -ge 100 ] || { echo "Geo-Liste unplausibel klein - abgebrochen" >&2; exit 1; }
+install -m 0644 "$TMP" /etc/haproxy/geo-allow.lst
+[ "${1:-}" = "--no-reload" ] || systemctl reload haproxy

@@ -1,0 +1,15 @@
+# Kein Ingress aus dem Cluster/LAN: der einzige legitime Verkehr kommt durch
+# den WireGuard-Tunnel (im Pod entschluesselt, von NetworkPolicies nicht
+# betroffen). Verhindert, dass ein beliebiger Pod mit gefaelschtem
+# PROXY-Header eine externe Client-IP vortaeuscht.
+# Kubelet-Probes (vom Node) sind bei k3s/kube-router weiterhin erlaubt.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all-ingress
+  namespace: edge
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress: []

@@ -13,6 +13,9 @@
 #   chmod +x gitops/sealed-secrets/seal-all-secrets.sh
 #   ./gitops/sealed-secrets/seal-all-secrets.sh              # alle Apps
 #   ./gitops/sealed-secrets/seal-all-secrets.sh vaultwarden  # nur Vaultwarden
+#   ./gitops/sealed-secrets/seal-all-secrets.sh mail         # nur Stalwart-WireGuard-Key
+#   ./gitops/sealed-secrets/seal-all-secrets.sh edge         # nur Edge-Gateway-WireGuard-Key
+#   ./gitops/sealed-secrets/seal-all-secrets.sh opencloud    # nur OpenCloud
 #
 # Was dieses Script tut:
 #   1. Bestehende Secrets aus dem Cluster exportieren und versiegeln
@@ -203,14 +206,122 @@ seal_vaultwarden() {
   fi
 }
 
+# -----------------------------------------------------------------------------
+# WireGuard-Schluesselpaar (X25519) ohne wireguard-tools erzeugen. Private Key
+# geht nur in das SealedSecret, der Public Key wird ausgegeben (kein Geheimnis,
+# gehoert in ansible/inventory/group_vars/mail_gateway.yml).
+# -----------------------------------------------------------------------------
+seal_wireguard_key() {
+  local name=$1
+  local namespace=$2
+  local outfile=$3
+  local label=$4
+
+  if kubectl get secret "$name" -n "$namespace" &>/dev/null; then
+    seal_from_cluster "$name" "$namespace" "$outfile"
+    info "$label Public Key (aus Cluster): $(kubectl get secret "$name" -n "$namespace" -o jsonpath='{.data.public-key}' | base64 -d)"
+    return
+  fi
+
+  local tmp priv pub
+  tmp="$(mktemp -d)"
+  openssl genpkey -algorithm X25519 -out "$tmp/k.pem" 2>/dev/null \
+    || error "openssl kann kein X25519 (brew install openssl)"
+  priv="$(openssl pkey -in "$tmp/k.pem" -outform DER | tail -c 32 | base64)"
+  pub="$(openssl pkey -in "$tmp/k.pem" -pubout -outform DER | tail -c 32 | base64)"
+  rm -rf "$tmp"
+
+  kubectl create secret generic "$name" \
+    --namespace="$namespace" \
+    --from-literal="private-key=${priv}" \
+    --from-literal="public-key=${pub}" \
+    --dry-run=client -o json \
+    | kubeseal --cert "$CERT" --format yaml \
+    > "$REPO_ROOT/$outfile"
+  unset priv
+  success "$outfile"
+  echo ""
+  warn "$label WireGuard Public Key -> in ansible/inventory/group_vars/mail_gateway.yml eintragen:"
+  echo "    ${pub}"
+  echo ""
+}
+
+# -----------------------------------------------------------------------------
+# Mail (Stalwart) / Edge-Gateway / OpenCloud (docs/mail-cloud-gateway.md)
+# -----------------------------------------------------------------------------
+seal_mail() {
+  seal_wireguard_key "stalwart-wireguard" "mail" \
+    "gitops/config/mail/sealed-wireguard-secret.yaml" "Stalwart (10.200.0.2)"
+}
+
+seal_edge() {
+  seal_wireguard_key "edge-wireguard" "edge" \
+    "gitops/config/edge-gateway/sealed-wireguard-secret.yaml" "Edge-Gateway (10.200.0.3)"
+}
+
+seal_opencloud() {
+  local out="gitops/config/opencloud"
+
+  # Initiales Admin-Passwort (Benutzer "admin") - nur beim ersten Start wirksam
+  if kubectl get secret opencloud-secret -n opencloud &>/dev/null; then
+    seal_from_cluster "opencloud-secret" "opencloud" "$out/sealed-opencloud-secret.yaml"
+  else
+    info "OpenCloud-Admin-Passwort (Benutzer 'admin') festlegen:"
+    seal_new "opencloud-secret" "opencloud" "$out/sealed-opencloud-secret.yaml" \
+      "admin-password"
+  fi
+
+  # SMTP fuer Freigabe-/Einladungsmails: Stalwart-Konto (z.B. cloud@reckeweg.io)
+  if kubectl get secret opencloud-smtp-secret -n opencloud &>/dev/null; then
+    seal_from_cluster "opencloud-smtp-secret" "opencloud" "$out/sealed-smtp-secret.yaml"
+  else
+    info "SMTP-Konto in Stalwart fuer OpenCloud (Konto wird spaeter in Stalwart angelegt)."
+    info "Eingaben: username -> cloud@reckeweg.io | password -> neues Passwort, spaeter"
+    info "identisch in Stalwart vergeben | from-address -> Familien-Cloud <cloud@reckeweg.io>"
+    seal_new "opencloud-smtp-secret" "opencloud" "$out/sealed-smtp-secret.yaml" \
+      "username" "password" "from-address"
+  fi
+
+  # iSCSI-CHAP fuer die LUN (Synology jetzt, spaeter TrueNAS). Typ und Keys
+  # sind von Kubernetes fest vorgegeben. Synology verlangt 12-16 Zeichen.
+  if kubectl get secret opencloud-iscsi-chap -n opencloud &>/dev/null; then
+    seal_from_cluster "opencloud-iscsi-chap" "opencloud" "$out/sealed-iscsi-chap-secret.yaml"
+  else
+    local chap_user chap_pw
+    read -rp "  iSCSI-CHAP-Benutzername (wie im DSM-Target, z.B. opencloud; DSM 7.1 erlaubt keinen Bindestrich): " chap_user
+    chap_pw="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
+    kubectl create secret generic "opencloud-iscsi-chap" \
+      --namespace="opencloud" \
+      --type="kubernetes.io/iscsi-chap" \
+      --from-literal="node.session.auth.username=${chap_user}" \
+      --from-literal="node.session.auth.password=${chap_pw}" \
+      --dry-run=client -o json \
+      | kubeseal --cert "$CERT" --format yaml \
+      > "$REPO_ROOT/$out/sealed-iscsi-chap-secret.yaml"
+    success "$out/sealed-iscsi-chap-secret.yaml"
+    warn "CHAP-Passwort JETZT im DSM-Target eintragen (wird nicht gespeichert):"
+    echo "    ${chap_pw}"
+    unset chap_pw
+  fi
+}
+
 # Cert prüfen
 [ -f "$CERT" ] || error "pub-cert.pem nicht gefunden unter $CERT"
 
-if [[ "${1:-}" == "vaultwarden" ]]; then
-  echo "── Vaultwarden (einzeln) ──────────────────────────────"
-  seal_vaultwarden
-  exit 0
-fi
+case "${1:-}" in
+  vaultwarden)
+    echo "── Vaultwarden (einzeln) ──────────────────────────────"
+    seal_vaultwarden; exit 0 ;;
+  mail)
+    echo "── Mail / Stalwart (einzeln) ──────────────────────────"
+    seal_mail; exit 0 ;;
+  edge)
+    echo "── Edge-Gateway (einzeln) ─────────────────────────────"
+    seal_edge; exit 0 ;;
+  opencloud)
+    echo "── OpenCloud (einzeln) ────────────────────────────────"
+    seal_opencloud; exit 0 ;;
+esac
 
 echo ""
 echo "╔══════════════════════════════════════════════════════╗"
@@ -638,9 +749,17 @@ echo ""
 echo "── Vaultwarden ────────────────────────────────────────"
 seal_vaultwarden
 
-# Reminder: sealed-cloudflared-secret.yaml + cloudflared.yaml erst in
-# gitops/config/vaultwarden/kustomization.yaml aufnehmen, wenn Phase 2 (Signups
-# aus) erledigt ist - siehe docs/vaultwarden-deployment.md.
+# Externer Zugang zu Vaultwarden laeuft ueber den Hetzner-VPS (edge-gateway),
+# der Cloudflare-Tunnel ist verworfen - siehe docs/mail-cloud-gateway.md.
+
+# =============================================================================
+# 9. MAIL / EDGE-GATEWAY / OPENCLOUD (docs/mail-cloud-gateway.md)
+# =============================================================================
+echo ""
+echo "── Mail / Edge-Gateway / OpenCloud ────────────────────"
+seal_mail
+seal_edge
+seal_opencloud
 
 # =============================================================================
 # Zusammenfassung

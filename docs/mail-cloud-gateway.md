@@ -1,0 +1,498 @@
+# Mail, Kalender, Vaultwarden & OpenCloud – extern über den Hetzner-VPS
+
+**Homelab SERI – reckeweg.io** · Stand: 2026-12-07 · Status: **vorbereitet, noch nicht ausgerollt**
+(Branch `mail-cloud-gateway`)
+
+| Dienst | URL / Host | Namespace / ArgoCD-App | Version |
+|---|---|---|---|
+| Stalwart (Mail, CalDAV, CardDAV, JMAP) | `mail.reckeweg.io`, Admin intern `stalwart.reckeweg.io` | `mail` / `mail` | `stalwartlabs/stalwart:v1.2.4` |
+| OpenCloud (Dateien, Freigaben) | `cloud.reckeweg.io` | `opencloud` / `opencloud` | `opencloudeu/opencloud:9.1.1` (Production-Linie) |
+| Vaultwarden (besteht schon) | `vault.reckeweg.io` | `vaultwarden` / `vaultwarden` | 1.37.5 |
+| Edge-Gateway (WireGuard + HAProxy) | – | `edge` / `edge-gateway` | HAProxy 3.2, linuxserver/wireguard |
+| Hetzner-VPS „mail-gw“ | `167.235.146.134` (PTR `mail.reckeweg.io`) | Ansible `playbooks/mail-gateway.yml` | Debian 13 |
+
+Dieses Dokument ersetzt die Vorlagen `selfhosted-mail-cloud-setup.md`, `stalwart-vps-gateway-setup-v5.md`
+und `test-stalwart-macos-v2.sh`. Was an den Vorlagen falsch oder veraltet war, steht in Abschnitt 2.
+Der frühere Plan für Vaultwarden (Cloudflare-Tunnel, `docs/vaultwarden-deployment.md` Phase 3) ist
+damit **verworfen**: Vaultwarden geht denselben Weg über den VPS.
+
+---
+
+## 1. Zugriffskonzept
+
+`*.reckeweg.io` bleibt grundsätzlich VPN-only. Über den VPS werden **genau sechs Hostnamen** veröffentlicht,
+alles andere (ArgoCD, Gitea, Grafana, Stalwart-Admin …) verwirft der VPS schon beim TLS-Handshake.
+
+| Was | Im Heimnetz / VPN | Unterwegs ohne VPN | Wer kommt rein |
+|---|---|---|---|
+| Mail (IMAP 993, SMTP-Submission 465/587) | über VPS (kein Split-DNS) | über VPS | nur Konten in Stalwart = Familie |
+| Mail-Empfang (SMTP 25) | – | weltweit (fremde Mailserver) | – |
+| Kalender/Kontakte (CalDAV/CardDAV) | über VPS | über VPS, nur DAV-/JMAP-/Autoconfig-Pfade | Familie |
+| Stalwart-Admin & Konto-Self-Service | `https://stalwart.reckeweg.io` | **gesperrt** | Admin |
+| Vaultwarden | direkt (Pi-hole → Traefik) | über VPS, `/admin` gesperrt | Familie (nur per Einladung, 2FA Pflicht) |
+| OpenCloud | direkt (Pi-hole → Traefik) | über VPS, komplette App | Familie **und** externe Gäste |
+
+„Nur Familie“ heißt technisch: Es gibt nur Familienkonten, Registrierung ist überall aus, und davor liegen
+mehrere Bremsen – HAProxy-Verbindungslimit pro IP, Stalwarts Auto-Ban (sieht dank PROXY-Protocol die echte
+Client-IP), Vaultwarden-Login-Rate-Limit und 2FA. Optional schaltet ein Geo-Filter am VPS Vaultwarden und
+die Mail-Client-Ports auf bestimmte Länder (Abschnitt 6.3). Ein echtes „nur bestimmte Geräte“ wäre nur mit
+VPN oder Client-Zertifikaten machbar – beides können die nativen Mail-/Kalender-/Bitwarden-Apps nicht sauber.
+
+Externe Personen bekommen **nur in OpenCloud** Zugang: entweder per Freigabe-Link (Passwort Pflicht, Ablaufdatum)
+oder per eigenem Konto, das der Admin anlegt. Sie landen nie im Heimnetz – der VPS leitet für `cloud.reckeweg.io`
+ausschließlich zu Traefik weiter, und Traefik liefert dort nur OpenCloud aus.
+
+---
+
+## 2. Validierung der Vorlagen – Befunde
+
+### 2.1 Ist-Zustand (geprüft 2026-12-07)
+
+| Prüfung | Ergebnis |
+|---|---|
+| VPS `167.235.146.134` | nur Port 22 offen (erwartet, noch nichts installiert) |
+| `mail.reckeweg.io` A | ✅ → VPS; **kein AAAA** |
+| PTR `167.235.146.134` | ✅ `mail.reckeweg.io` |
+| MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, SRV | ❌ **fehlen alle** in der Zone `reckeweg.io` |
+| `autoconfig`, `autodiscover`, `mta-sts`, `cloud`, `vault`, `_dmarc`, `_mta-sts` … | ❌ werden von der Wildcard `*.reckeweg.io → achim.reckeweg.io → myfritz.net` erfasst, zeigen also auf die **FritzBox** |
+
+Die in Cloudflare angelegten Einträge sind offenbar nicht (oder in einer anderen Zone) gespeichert – nur
+der A-Record für `mail` ist öffentlich sichtbar. Jeder in Abschnitt 5.7 genannte Name braucht einen
+**expliziten** Record, sonst greift die Wildcard. Die Wildcard selbst bleibt unangetastet.
+
+### 2.2 `stalwart-vps-gateway-setup-v5.md`
+
+| # | Vorlage | Problem | Jetzt |
+|---|---|---|---|
+| 1 | `stalwart.toml` mit `[server.listener.*]`, `[storage]`, `fallback-admin` | **Stalwart 1.0 (26.10.2026) hat das Konfigurationsmodell ersetzt**: `config.json` enthält nur noch den DataStore, alles andere liegt in der Datenbank (WebUI/`stalwart-cli`). Die TOML-Datei würde ignoriert bzw. Stalwart startet im Bootstrap-Modus. Das Klartext-Admin-Passwort in einer ConfigMap war zudem ein Leck. | Bootstrap per Setup-Assistent, Soll-Einstellungen dokumentiert (5.5) |
+| 2 | UDM als WireGuard-Client + „Traffic Route: Quell-IP 192.168.1.50“ | Funktioniert nicht: ausgehende Verbindungen eines Pods tragen die **Node-IP** (SNAT durch flannel), nie die LoadBalancer-IP. Ausgehende Mails wären mit der Heim-IP rausgegangen (SPF-Fail, Spam). Zusätzlich manuelle UniFi-Firewall-/Routing-Konfiguration außerhalb von GitOps. | WireGuard **im Pod** (Sidecar), Policy-Routing nur für Quelle 10.200.0.2. Kein Eingriff an UDM/FritzBox |
+| 3 | Dual-Stack-Service, `192.168.1.50`, `fd00:10::50` | Cluster ist **IPv4-only**; Netz ist VLAN 20 `192.168.20.0/24`; `192.168.20.50` belegt `windows-ad` | Kein LoadBalancer für Stalwart nötig; IPv6 endet am VPS |
+| 4 | Port 443 komplett an Stalwart | Blockiert Vaultwarden/OpenCloud; keine Filterung, Admin-UI wäre extern offen | HAProxy-SNI-Allowlist → eigener Traefik-Entrypoint mit Pfad-Allowlist |
+| 5 | Admin-Port 8080 am LoadBalancer | Ganzes LAN erreicht die Admin-UI; in 1.x ist 8080 der **ungeschützte** Setup-/Recovery-Port | 8080 nur Loopback (`kubectl port-forward`), Admin über `stalwart.reckeweg.io` (intern) |
+| 6 | Port 80 weitergeleitet (Autoconfig) | unnötige Angriffsfläche; Thunderbird fragt zuerst HTTPS | Port 80 am VPS zu |
+| 7 | Zertifikat per `%{file:…}%` | Stalwart lädt Dateien nicht automatisch neu → nach 60 Tagen abgelaufenes Zertifikat | `cert-reloader`-Sidecar schickt `SIGHUP` |
+| 8 | nftables `flush ruleset`, `forward wan→wg accept` | löscht die fail2ban-Tabelle; erlaubt jedem Tunnel-Peer, den VPS als Router zu nutzen | eigene Tabelle `mailgw`; Forward **nur** Stalwart → tcp/25 |
+| 9 | DMARC `p=reject` + BIMI ab Tag 1 | `p=reject` ohne Beobachtungsphase riskant; BIMI ohne VMC zeigt Gmail/Apple ohnehin kaum | DMARC `none → quarantine → reject`; BIMI weggelassen |
+| 10 | `stalwartlabs/stalwart:latest` | nicht reproduzierbar, wöchentliche Releases mit Rechte-Migrationen | gepinnt `v1.2.4` |
+
+### 2.3 `selfhosted-mail-cloud-setup.md`
+
+| # | Vorlage | Problem | Jetzt |
+|---|---|---|---|
+| 1 | `stalwartlabs/mail-server:latest`, Pfade `/opt/stalwart-mail` | altes Image (vor 0.11) | siehe oben |
+| 2 | iptables DNAT + **SNAT auf 10.200.0.1** | Stalwart sieht nur die VPS-IP → SPF-Prüfung eingehender Mails, Auto-Ban und Logs wertlos | HAProxy + PROXY-Protocol v2 |
+| 3 | Webmail/DAV/OpenCloud über Cloudflare Tunnel | widerspricht dem VPS-Konzept, Cloudflare terminiert TLS | alles über den VPS, TLS-Passthrough |
+| 4 | SnappyMail | nicht angefragt; Familie nutzt native Apps | weggelassen (später nachrüstbar, eigener Host) |
+| 5 | `democratic-csi` gegen TrueNAS | nicht installiert; TrueNAS 25.x hat die API umgebaut; neues TrueNAS noch nicht fertig | statisches iSCSI-PV (in Kubernetes eingebaut), jetzt Synology, später TrueNAS (Abschnitt 8) |
+| 6 | Community-Helm-Chart `opencloud-helm` (git clone) | offizielles Chart seit 11/2025 archiviert, Fork setzt Gateway API voraus, kein GitOps | eigenes Deployment wie `opencloud-compose` |
+| 7 | Pi-hole: `mail` → MetalLB | Mail läuft nicht über Traefik; Split-DNS für Mail bringt hier nur Probleme | `mail` ohne Pi-hole-Eintrag (zeigt überall auf den VPS) |
+| 8 | SPF `include:<relay>` | Relay unnötig, VPS hat sauberes PTR | Direktversand vom VPS; Relay nur als Fallback |
+
+### 2.4 `test-stalwart-macos-v2.sh` → `scripts/test-mail-gateway.sh`
+
+Fehler: `curl -w "%{http_code}" … || echo 000` liefert bei Fehlern `000000`; installiert ungefragt per
+Homebrew; SMTP-Passwort im Klartext im Skript; prüft weder SNI-Filter noch Host-Header-Tricks noch die
+Wildcard-Falle; interne Prüfungen gegen das falsche Netz. Das neue Skript behebt das (Abschnitt 7).
+
+---
+
+## 3. Architektur
+
+```text
+ Familie unterwegs / Gäste / fremde Mailserver
+              │
+              ▼
+ ┌──────────────── Hetzner-VPS 167.235.146.134 (PTR mail.reckeweg.io) ───────────────┐
+ │ nftables: offen 22, 25, 443, 465, 587, 993, 51820/udp                              │
+ │ HAProxy (mode tcp, kein TLS-Aufbruch):                                              │
+ │   25/465/587/993 ──PROXY v2──► 10.200.0.2 (Stalwart-Pod)                            │
+ │   443: SNI ∈ {mail, autoconfig, autodiscover, mta-sts, vault, cloud}                │
+ │        ──PROXY v2──► 10.200.0.3:8444 (edge-gateway-Pod), Rest: Verbindung verworfen │
+ │ WireGuard-Server 10.200.0.1/24                                                     │
+ └──────────────▲───────────────────────────────▲────────────────────────────────────┘
+                │ WireGuard (vom Pod AUSGEHEND aufgebaut, durch UDM + FritzBox-NAT,
+                │ keine Portfreigabe, keine UDM-Konfiguration)
+ ┌──────────────┴──────── k3s (VLAN 20) ────────┴────────────────────────────────────┐
+ │ mail/stalwart-Pod                    edge/edge-gateway-Pod                          │
+ │  ├ wireguard   10.200.0.2             ├ wireguard 10.200.0.3                        │
+ │  │  ip rule from 10.200.0.2 → wg0     └ haproxy :8444 accept-proxy                  │
+ │  ├ stalwart  25/465/587/993/8081            └──PROXY v2──► traefik-ext:8444         │
+ │  └ cert-reloader (SIGHUP)                                                           │
+ │                                     Traefik (192.168.20.100)                        │
+ │                                      ├ web/websecure  (asDefault, intern, LAN/VPN)  │
+ │                                      └ websecure-ext  (nur IngressRoutes mit        │
+ │                                         entryPoints [websecure-ext])                │
+ │                                           ├ mail…  → stalwart:8081 (nur DAV/JMAP/   │
+ │                                           │          .well-known/Autoconfig)        │
+ │                                           ├ vault  → vaultwarden:80 (ohne /admin)   │
+ │                                           └ cloud  → opencloud:9200                 │
+ │ opencloud-Pod ── iSCSI ──► Synology DS (Übergang) → später neues TrueNAS            │
+ └───────────────────────────────────────────────────────────────────────────────────┘
+ Ausgehende Mails: Stalwart bindet an 10.200.0.2 → wg0 → VPS (nftables: nur tcp/25,
+ masquerade) → Ziel-MX sieht 167.235.146.134 = PTR mail.reckeweg.io
+```
+
+Warum so:
+
+- **Kein Eingriff ins Heimnetz.** Beide Tunnel baut der Cluster ausgehend auf (`PersistentKeepalive`).
+  FritzBox, UDM und deren Firewall bleiben unverändert; alles liegt in Git.
+- **VPS sieht keinen Klartext.** TLS endet im Cluster. Ein kompromittierter VPS kann Verbindungen
+  stören, aber weder Passwörter noch Zertifikatsschlüssel abgreifen.
+- **Zwei Filterstufen gegen „versehentlich öffentlich“.** HAProxy lässt nur sechs SNI-Namen durch;
+  Traefik bindet am Entrypoint `websecure-ext` nur die drei expliziten IngressRoutes. Weil `web`/`websecure`
+  jetzt `asDefault` sind, hängt kein bestehender oder künftiger Ingress ohne Annotation am externen Port.
+  Das deckt auch den Host-Header-Trick ab (SNI `vault`, `Host: argocd` → 404).
+- **Echte Client-IPs** dank PROXY v2 auf jeder Stufe: Stalwart-Auto-Ban, SPF-Prüfung eingehender
+  Mails und Vaultwarden-Rate-Limit sehen den wirklichen Absender.
+- **Mail ohne Split-DNS.** `mail.reckeweg.io` zeigt überall auf den VPS – ein Weg, ein Zertifikat,
+  dieselbe Konfiguration auf iPhone/iPad/Mac zuhause und unterwegs. Preis: Fällt der VPS aus, ist
+  Mail auch zuhause weg (Empfang wäre ohnehin weg; fremde Server stellen bis zu 5 Tage erneut zu).
+  Vault und Cloud behalten ihren direkten internen Weg.
+
+---
+
+## 4. Dateien im Repo
+
+| Pfad | Inhalt |
+|---|---|
+| `gitops/apps/{mail,edge-gateway,opencloud}.yaml` | ArgoCD-Applications (ohne Finalizer, Daten-PVCs `Prune=false`) |
+| `gitops/apps/traefik.yaml` | `asDefault` für web/websecure, neuer Entrypoint `websecure-ext` (8444, PROXY v2, nicht am LB) |
+| `gitops/config/mail/` | Stalwart-Deployment + WireGuard-/Reloader-Sidecar, Zertifikate, interner Ingress, externe IngressRoute, NetworkPolicy |
+| `gitops/config/edge-gateway/` | WireGuard + HAProxy, NetworkPolicy, Service `traefik-ext` (im Namespace traefik) |
+| `gitops/config/opencloud/` | Deployment, Config-PVC, iSCSI-PV/PVC Synology, Ingress/IngressRoute |
+| `gitops/config/vaultwarden/ingressroute-external.yaml` | externer Weg für Vaultwarden |
+| `gitops/sealed-secrets/seal-all-secrets.sh` | neue Modi `mail`, `edge`, `opencloud` |
+| `ansible/inventory/mail-gateway.ini`, `group_vars/mail_gateway.yml` | VPS-Inventory (getrennt von `hosts.ini`) |
+| `ansible/playbooks/mail-gateway.yml` + `templates/mail-gateway/` | VPS: WireGuard, HAProxy, nftables, fail2ban, Geo-Filter |
+| `ansible/playbooks/load-kernel-modules.yml` | lädt jetzt zusätzlich `wireguard` auf allen Nodes |
+| `scripts/test-mail-gateway.sh` | Abnahmetest |
+| `docs/upgrades/{stalwart,opencloud}.md` | Upgrade-Runbooks |
+
+---
+
+## 5. Inbetriebnahme
+
+Reihenfolge einhalten – jeder Schritt baut auf dem vorigen auf. Alle Befehle aus dem Repo-Root.
+
+### 5.1 Hetzner (Console, einmalig)
+
+1. **Port 25 ausgehend freischalten lassen:** Hetzner sperrt tcp/25 und tcp/465 ausgehend bei neuen
+   Konten. Support-Ticket („Unblock outgoing SMTP for server mail-gw, own mail server with rDNS
+   mail.reckeweg.io“). Bis dahin bleiben ausgehende Mails in Stalwarts Queue.
+2. **IPv6:** IPv6-Adresse des Servers notieren (`ip -6 a` auf dem VPS), Reverse-DNS der IPv6
+   ebenfalls auf `mail.reckeweg.io` setzen (IPv4-PTR ist bereits korrekt).
+3. Optional: Hetzner Cloud Firewall mit denselben Ports wie nftables (zweite Ebene).
+4. IP vorab auf Blocklisten prüfen (z. B. multirbl.valli.org). Steht sie drauf: neue Primary IP holen,
+   bevor DNS/PTR fest verdrahtet werden.
+
+### 5.2 Schlüssel und Secrets erzeugen
+
+```bash
+git switch mail-cloud-gateway
+./gitops/sealed-secrets/seal-all-secrets.sh mail        # Stalwart-WireGuard-Key -> gibt Public Key aus
+./gitops/sealed-secrets/seal-all-secrets.sh edge        # Edge-WireGuard-Key     -> gibt Public Key aus
+```
+
+Die beiden **Public Keys** in `ansible/inventory/group_vars/mail_gateway.yml` eintragen
+(`wg_peer_stalwart_pubkey`, `wg_peer_edge_pubkey`). Die Private Keys existieren nur im SealedSecret.
+OpenCloud-Secrets kommen in 5.6 (braucht das Stalwart-Konto und die Synology-LUN).
+
+### 5.3 VPS provisionieren
+
+Benutzer/SSH-Key in `ansible/inventory/mail-gateway.ini` prüfen (Default `root` + `~/.ssh/id_ed25519`).
+
+```bash
+cd ansible
+ansible-playbook -i inventory/mail-gateway.ini playbooks/mail-gateway.yml --check --diff
+ansible-playbook -i inventory/mail-gateway.ini playbooks/mail-gateway.yml
+cd ..
+```
+
+Das Playbook prüft HAProxy- und nftables-Konfiguration vor dem Schreiben (`haproxy -c`, `nft -c`) und gibt
+am Ende den **VPS-Public-Key** aus. Diesen in **beide** ConfigMaps eintragen (`PublicKey = …`):
+`gitops/config/mail/wireguard-configmap.yaml` und `gitops/config/edge-gateway/configmap.yaml`.
+
+> SSH bleibt offen (Port 22, fail2ban). Wer SSH auf bestimmte Quellen begrenzen will: Hetzner Cloud
+> Firewall – nicht nftables, sonst sperrt man sich bei wechselnder iPad-IP aus.
+
+### 5.4 Cluster vorbereiten und ausrollen
+
+1. **WireGuard-Kernelmodul** auf allen Nodes (Pods können Module nicht laden):
+
+   ```bash
+   cd ansible && ansible-playbook -i inventory/hosts.ini playbooks/load-kernel-modules.yml && cd ..
+   ```
+
+2. **Pi-hole-Einträge** (nur per Playbook, wegen AAAA-NODATA):
+
+   ```bash
+   cd ansible
+   ansible-playbook -i inventory/hosts.ini playbooks/add-dns-entry.yml -e dns_host=cloud.reckeweg.io    -e dns_ip=192.168.20.100
+   ansible-playbook -i inventory/hosts.ini playbooks/add-dns-entry.yml -e dns_host=stalwart.reckeweg.io -e dns_ip=192.168.20.100
+   cd ..
+   ```
+
+   `vault.reckeweg.io` existiert schon. **Kein** Eintrag für `mail`, `autoconfig`, `autodiscover`, `mta-sts`.
+
+3. **Synology-LUN** anlegen (Abschnitt 5.6, Schritte 1–3) und dann
+   `./gitops/sealed-secrets/seal-all-secrets.sh opencloud` – sonst rendert die App `opencloud` nicht.
+   Wer OpenCloud später machen will: `gitops/apps/opencloud.yaml` vorerst aus dem Branch nehmen.
+4. **Merge nach main**:
+
+   ```bash
+   git add -A gitops ansible scripts docs
+   git commit -m "feat(mail-cloud-gateway): Stalwart, OpenCloud, Edge-Gateway, VPS-Playbook"
+   git switch main && git merge --no-ff mail-cloud-gateway && git push
+   ```
+
+   Danach in ArgoCD `root-infrastructure` refreshen, damit die drei neuen Applications sofort angelegt werden.
+   Traefik startet einmal neu (neuer Entrypoint, < 10 s Unterbrechung intern).
+5. **Prüfen:**
+
+   ```bash
+   kubectl get pods -n mail; kubectl get pods -n edge; kubectl get certificate -A | grep -E 'stalwart|opencloud'
+   kubectl logs -n edge deploy/edge-gateway -c wireguard | tail
+   ssh <vps> wg show          # beide Peers mit "latest handshake" < 2 min
+   ```
+
+### 5.5 Stalwart einrichten (WebUI, einmalig)
+
+Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach der offiziellen Doku
+(stalw.art/docs); die Beschriftung im WebUI kann leicht abweichen.
+
+1. **Bootstrap:** `kubectl logs -n mail deploy/stalwart -c stalwart | grep -i password` → temporäres
+   Admin-Passwort. Dann `kubectl port-forward -n mail deploy/stalwart 8080:8080` und
+   `http://127.0.0.1:8080` öffnen. Im Assistenten: DataStore **RocksDB**, Pfad `/var/lib/stalwart/data`,
+   Hostname `mail.reckeweg.io`, Admin-Konto mit starkem Passwort anlegen. Die `config.json` landet auf
+   dem PVC `stalwart-etc`.
+2. **Listener** (Settings → Network → Listeners), Bind jeweils auf `0.0.0.0` (Pod ist IPv4-only):
+   | Name | Protokoll | Bind | TLS |
+   |---|---|---|---|
+   | smtp | smtp | `0.0.0.0:25` | STARTTLS |
+   | submissions | smtp | `0.0.0.0:465` | `implicitTls: true` |
+   | submission | smtp | `0.0.0.0:587` | STARTTLS |
+   | imaps | imap | `0.0.0.0:993` | `implicitTls: true` |
+   | http | http | `0.0.0.0:8081` | **kein** TLS (Traefik terminiert) |
+   Kein Listener auf 443, 80, 110/995, 143, 4190.
+3. **Proxy-Netze** (Settings → Network → General, `proxyTrustedNetworks`): `10.200.0.1/32`.
+   Verbindungen von dort *müssen* einen PROXY-Header tragen – das ist der VPS. Cluster-Apps (OpenCloud)
+   verbinden sich ohne Header aus dem Pod-Netz und sind davon nicht betroffen.
+4. **HTTP** (`Http`): `clientIpSource = xForwardedFor`, `forwardedHops = 1` (Traefik setzt genau einen
+   Eintrag). Optional zusätzlich `allowedEndpoints`, z. B. `/api` nur aus dem Pod-Netz – die Pfad-Sperre
+   macht bereits Traefik.
+5. **Zertifikat** (Settings → TLS → Certificates): Typ *File*, `certificate` =
+   `/etc/stalwart-certs/tls.crt`, `privateKey` = `/etc/stalwart-certs/tls.key`, als Default markieren.
+   Erneuerungen lädt der `cert-reloader`-Sidecar per `SIGHUP` (Log: `kubectl logs -n mail deploy/stalwart -c cert-reloader`).
+6. **Domain** `reckeweg.io` anlegen; **DKIM** erzeugen lassen (Ed25519 **und** RSA-2048, zwei Selektoren);
+   die angezeigten TXT-Records in 5.7 übernehmen.
+7. **Ausgehend:**
+   - `MtaConnectionStrategy` „default“: `ehloHostname = mail.reckeweg.io`,
+     `localIps = { "0": { "localIp": "10.200.0.2", "ehloHostname": "mail.reckeweg.io" } }`
+     → nur so nimmt die Mail den Tunnel. **Fehlt das, gehen Mails mit der Heim-IP raus.**
+   - `MtaRoute` (Typ Mx): `ipLookupStrategy = v4Only` (es gibt im Pod kein IPv6).
+   - Kein externer Relay nötig. Fallback, falls ein großer Provider die Hetzner-IP ablehnt: Relay-Route
+     (z. B. SMTP2GO/Brevo) und SPF um dessen `include:` ergänzen.
+8. **MTA-STS** (`MtaSts`): erst `mode = testing`, nach 2 Wochen ohne TLS-RPT-Fehler `enforce`
+   (dann `_mta-sts`-ID hochzählen). Policy unter `https://mta-sts.reckeweg.io/.well-known/mta-sts.txt`.
+9. **Auto-Ban** (`Security`): Defaults lassen, aber `authBanPeriod` z. B. `1d` setzen – sonst sperrt ein
+   Familienmitglied mit altem Passwort im Handy seine Mobilfunk-IP **dauerhaft**. Entsperren: Objekt
+   `BlockedIp` löschen.
+10. **Konten:** je Familienmitglied ein Konto (`vorname@reckeweg.io`), Aliase nach Bedarf, Postmaster-,
+    `dmarc@`- und `tls-reports@`-Alias auf den Admin. Zusätzlich ein Konto `cloud@reckeweg.io`
+    (nur zum Senden, für OpenCloud). App-Passwörter pro Gerät statt Hauptpasswort verwenden.
+11. Admin-Zugang künftig intern: `https://stalwart.reckeweg.io`. Notfall-Zugang:
+    Env `STALWART_RECOVERY_ADMIN=admin:<pw>` temporär setzen (nie dauerhaft).
+
+### 5.6 OpenCloud einrichten
+
+**Synology (DSM → SAN Manager), Übergangsspeicher:**
+
+1. LUN `opencloud` anlegen (Thin Provisioning, Größe = `spec.capacity` in `storage-synology.yaml`, Default 500 GiB).
+2. Target anlegen, LUN zuordnen, **CHAP** aktivieren (Benutzername frei wählbar, z. B.
+   `opencloud`; das Passwort erzeugt das Seal-Skript – also Schritt 4 **zuerst** ausführen), „mehrere Sitzungen“ **aus**.
+3. IQN des Targets und LUN-Nummer in `gitops/config/opencloud/storage-synology.yaml` eintragen.
+   Kontrolle von einem Node: `sudo iscsiadm -m discovery -t st -p 192.168.11.55` (danach den
+   Node-Eintrag mit `iscsiadm -m node -T <iqn> -o delete` wieder löschen).
+
+> **DSM 7.1.1 (DiskStation, kein 7.2 mehr möglich) – Erfahrungen 2026-12-09:** Namen mit `-` werden
+> abgelehnt (CHAP-Benutzer daher `opencloud`); das Target heißt automatisch `Target-1`
+> (IQN `iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025`); der Target-Dialog hat nur den
+> Reiter „Zuordnen“, eine LUN-Nummer wird nicht angezeigt (erste zugeordnete LUN = `1`), einen
+> Schalter „mehrere Sitzungen“ gibt es dort nicht. Port 3260 war erst offen, nachdem das Target
+> aktiviert war (vorher `Connection refused`).
+4. Stalwart-Konto `cloud@reckeweg.io` muss existieren (5.5 Schritt 10), dann:
+
+   ```bash
+   ./gitops/sealed-secrets/seal-all-secrets.sh opencloud
+   ```
+
+   fragt Admin-Passwort, SMTP-Zugang und CHAP-Benutzer ab und **zeigt das CHAP-Passwort einmalig an** →
+   sofort im DSM-Target eintragen.
+
+**In OpenCloud** (`https://cloud.reckeweg.io`, Benutzer `admin`):
+
+- Familienkonten unter *Admin-Einstellungen → Benutzer* anlegen, Admin-Konto nur zur Verwaltung nutzen.
+- **Externe Gäste:**
+  - *Freigabe-Link* (kein Konto): Passwort ist erzwungen (auch für beschreibbare Links), immer ein
+    Ablaufdatum setzen. Für „schick mir mal die Fotos“ der Standardweg.
+  - *Gastkonto*: Admin legt ein Konto an und gibt dem Gast nur die geteilten Ordner frei. Ob die
+    eingeschränkte Rolle „User Light“ mit dem eingebauten IDM zur Verfügung steht, im Admin-UI prüfen.
+  - Die neue Funktion „Guest access: share with anyone by email“ (ab 9.1.1, Einmal-Links per Mail) ist
+    noch nicht verifiziert – ob sie ohne Keycloak geht, beim ersten Test klären.
+- Der eingebaute IDM kennt **kein MFA**. Für Familienkonten lange Passwörter; wenn MFA gebraucht wird,
+  später auf Authentik als OIDC-Provider umstellen (Authentik müsste dafür ebenfalls extern erreichbar werden).
+- Thumbnails laufen im selben Prozess (im Compose-Setup separater Container) – für 2–5 Nutzer unkritisch.
+
+### 5.7 Cloudflare-DNS (Zone `reckeweg.io`, **alle Einträge „DNS only“ / graue Wolke**)
+
+| Typ | Name | Inhalt | Hinweis |
+|---|---|---|---|
+| A | `mail` | `167.235.146.134` | ✅ vorhanden |
+| AAAA | `mail` | `<VPS-IPv6>` | neu; IPv6-PTR muss ebenfalls `mail.reckeweg.io` sein |
+| CNAME | `autoconfig` | `mail.reckeweg.io` | überschreibt Wildcard |
+| CNAME | `autodiscover` | `mail.reckeweg.io` | überschreibt Wildcard |
+| CNAME | `mta-sts` | `mail.reckeweg.io` | überschreibt Wildcard |
+| CNAME | `vault` | `mail.reckeweg.io` | überschreibt Wildcard; intern gewinnt Pi-hole |
+| CNAME | `cloud` | `mail.reckeweg.io` | überschreibt Wildcard; intern gewinnt Pi-hole |
+| MX | `@` | `mail.reckeweg.io`, Prio 10 | |
+| TXT | `@` | `v=spf1 mx -all` | siehe Hinweis unten |
+| TXT | `<sel-ed>._domainkey` | `v=DKIM1; k=ed25519; p=…` | aus Stalwart |
+| TXT | `<sel-rsa>._domainkey` | `v=DKIM1; k=rsa; p=…` | aus Stalwart |
+| TXT | `_dmarc` | `v=DMARC1; p=none; rua=mailto:dmarc@reckeweg.io` | nach 2–4 Wochen `p=quarantine`, dann `p=reject` |
+| TXT | `_mta-sts` | `v=STSv1; id=2026120701` | ID bei Policy-Änderung hochzählen |
+| TXT | `_smtp._tls` | `v=TLSRPTv1; rua=mailto:tls-reports@reckeweg.io` | |
+| SRV | `_imaps._tcp` | `0 1 993 mail.reckeweg.io` | |
+| SRV | `_submissions._tcp` | `0 1 465 mail.reckeweg.io` | |
+| SRV | `_submission._tcp` | `0 1 587 mail.reckeweg.io` | |
+| SRV | `_caldavs._tcp` | `0 1 443 mail.reckeweg.io` | |
+| SRV | `_carddavs._tcp` | `0 1 443 mail.reckeweg.io` | |
+| SRV | `_autodiscover._tcp` | `0 1 443 mail.reckeweg.io` | optional (Outlook) |
+| CAA | `@` | `0 issue "letsencrypt.org"` | optional |
+
+**Kein** öffentlicher Eintrag für `stalwart`. **SPF `-all`:** Prüfen, mit welcher Absenderadresse
+Vaultwarden und ChromeIQ heute über den Gmail-/Fremd-Relay senden (`from-address` in
+`vaultwarden-smtp-secret`/`chromeiq-smtp-secret`). Steht dort `…@reckeweg.io`, würden diese Mails nach
+Aktivierung von SPF/DMARC abgelehnt → auf Stalwart (`stalwart.mail.svc:587`, eigenes Konto) umstellen
+oder eine Nicht-`reckeweg.io`-Adresse verwenden.
+
+### 5.8 Vaultwarden
+
+Nichts zu deployen – die IngressRoute kommt mit dem Merge. Vor der Freigabe:
+
+- Organisation „Familie“ → *Richtlinien* → **Zweistufige Anmeldung erforderlich** aktivieren und bei
+  allen Mitgliedern 2FA einrichten (TOTP oder Passkey).
+- `SIGNUPS_ALLOWED=false` ist bereits aktiv (Phase 2).
+- Prüfen, dass Login-Versuche im Log mit der echten Client-IP erscheinen
+  (`kubectl logs -n vaultwarden deploy/vaultwarden | grep -i "username or password"`). Traefik setzt
+  `X-Real-IP` aus dem PROXY-Header – Vaultwardens Default-`IP_HEADER`. Falls dort die Traefik-Pod-IP
+  steht: `IP_HEADER`/`IP_HEADER_TRUSTED_PROXIES` bewusst setzen (Semantik seit 1.37.4 geändert, siehe
+  `docs/vaultwarden-deployment.md`).
+
+### 5.9 Clients
+
+- **iPhone/iPad/Mac (Mail):** *Accounts → Anderer Account → Mail*: `mail.reckeweg.io`, IMAP 993 SSL,
+  SMTP 465 SSL (oder 587 STARTTLS), Benutzername = volle Mailadresse, App-Passwort.
+- **Kalender/Kontakte:** *CalDAV-/CardDAV-Account*, Server `mail.reckeweg.io`, gleiche Zugangsdaten –
+  Apple findet den Pfad über `/.well-known/caldav` bzw. SRV.
+- **Thunderbird:** nur Mailadresse + Passwort, der Rest kommt per Autoconfig.
+- **Bitwarden-Apps:** unverändert `https://vault.reckeweg.io` – funktioniert jetzt auch ohne VPN.
+- **OpenCloud:** Web, Desktop-Client oder iOS-App mit `https://cloud.reckeweg.io`.
+
+---
+
+## 6. Betrieb
+
+### 6.1 Backups
+
+| Was | Wie |
+|---|---|
+| `stalwart-data`, `stalwart-etc`, `opencloud-config` | Longhorn-RecurringJobs Gruppe `default` – Zuordnung prüfen wie in `docs/vaultwarden-deployment.md` 4, Schritt 5 |
+| OpenCloud-Daten (iSCSI-LUN) | **nicht** in Longhorn. Synology: Snapshot-Replication/Hyper Backup auf die LUN; später TrueNAS: ZFS-Snapshots + Replikation |
+| `opencloud-config` | enthält die Schlüssel zu den Daten – ohne sie ist das Daten-Volume wertlos |
+| VPS | wegwerfbar: Playbook erneut ausführen. Nur der WireGuard-Key ist Zustand – geht er verloren, neuen Public Key in beide ConfigMaps eintragen |
+
+RocksDB-Snapshots aus Longhorn sind absturzkonsistent. Vor Stalwart-Upgrades zusätzlich kurz
+`kubectl scale deploy/stalwart -n mail --replicas=0`, Longhorn-Snapshot, wieder hochskalieren.
+
+### 6.2 Monitoring (offen)
+
+Empfehlung: Blackbox-Exporter-Probes (existiert im Cluster) für `https://vault.reckeweg.io/alive`,
+`https://cloud.reckeweg.io`, `tcp mail.reckeweg.io:993/25` **gegen die VPS-IP** und ein Alert auf
+fehlenden WireGuard-Handshake. Noch nicht umgesetzt.
+
+### 6.3 Geo-Filter einschalten (optional)
+
+In `ansible/inventory/group_vars/mail_gateway.yml` z. B. `geo_allow_countries: ["de", "at", "ch"]`
+setzen und das Playbook erneut laufen lassen. Wirkt nur auf `vault.reckeweg.io` und die Ports
+465/587/993; Port 25, MTA-STS und OpenCloud bleiben weltweit erreichbar. Vor Auslandsreisen Land ergänzen.
+
+### 6.4 Upgrades
+
+`docs/upgrades/stalwart.md`, `docs/upgrades/opencloud.md`, `docs/upgrades/vaultwarden.md`. Der VPS
+aktualisiert sich per `unattended-upgrades` (ohne automatischen Reboot – Kernel-Updates: gelegentlich
+`ssh <vps> reboot`).
+
+### 6.5 Troubleshooting
+
+| Symptom | Ursache / Maßnahme |
+|---|---|
+| `wg show` auf dem VPS ohne Handshake | Public Keys über Kreuz prüfen (ConfigMap ↔ group_vars); `kubectl logs … -c wireguard`; Modul fehlt → `load-kernel-modules.yml` |
+| SMTP-Verbindung bricht sofort ab, Log `network.proxy-error` | `proxyTrustedNetworks` passt nicht (muss `10.200.0.1/32` sein) |
+| Alle Clients erscheinen mit IP 10.200.0.1 bzw. Traefik-IP | PROXY-Protocol oder `clientIpSource` nicht gesetzt (5.5 Schritte 3–4) |
+| CalDAV extern 400 | `forwardedHops` ≠ 1 |
+| Ausgehende Mails hängen in der Queue | Hetzner-Port-25-Sperre (5.1) oder `localIps` fehlt (5.5 Schritt 7); Test im Pod: `kubectl exec -n mail deploy/stalwart -c wireguard -- ip rule` |
+| Empfänger sieht Heim-IP / SPF-Fail | `localIps` fehlt → Mails gehen über die Pod-Route |
+| Extern 404 für vault/cloud | IngressRoute nicht gebunden: `websecure-ext` in Traefik vorhanden? `kubectl get ingressroute -A` |
+| Extern Verbindung sofort zu | SNI nicht in `https_allowed_sni` oder Geo-Filter |
+| Zertifikat abgelaufen auf 993 | `cert-reloader`-Log; notfalls `kubectl rollout restart deploy/stalwart -n mail` |
+| OpenCloud-Pod `ContainerCreating`, iSCSI-Fehler | CHAP falsch, IQN/LUN falsch, Synology-Target nicht erreichbar aus VLAN 20 (`iscsiadm -m discovery …` vom Node) |
+
+---
+
+## 7. Abnahme
+
+```bash
+./scripts/test-mail-gateway.sh                         # DNS, Ports, SNI-Filter, Zertifikate, Endpunkte
+VPS_IPV6=<ipv6> DKIM_SELECTORS="<sel-ed> <sel-rsa>" ./scripts/test-mail-gateway.sh
+SMTP_USER=achim@reckeweg.io TEST_RECIPIENT=<extern> ./scripts/test-mail-gateway.sh   # + echter Versand
+```
+
+Zusätzlich einmal vom **Mobilfunk-Hotspot ohne VPN**, und eine Mail an
+`check-auth@verifier.port25.com` bzw. an mail-tester.com schicken (SPF/DKIM/DMARC/PTR = pass).
+Stand 2026-12-07 (vor dem Rollout): 11 ok / 45 Fehler – erwartet, siehe 2.1.
+
+---
+
+## 8. Speicher-Umzug Synology → neues TrueNAS
+
+Das OpenCloud-Datenvolume ist bewusst ein **statisches iSCSI-PV** – der Umzug ist ein reiner
+Speichertausch ohne neuen Treiber:
+
+1. TrueNAS: ZVOL (z. B. `tank/opencloud`, `volblocksize` 16K, Größe ≥ Synology-LUN), iSCSI-Share mit
+   Target + Extent, CHAP (gleiche oder neue Zugangsdaten – bei neuen `seal-all-secrets.sh opencloud`
+   nach Löschen des Secrets erneut ausführen).
+2. `gitops/config/opencloud/storage-truenas.yaml` als Kopie von `storage-synology.yaml` anlegen:
+   PV `opencloud-data-truenas` (neues Portal/IQN), PVC `opencloud-data-truenas`. In die Kustomization
+   aufnehmen, pushen – das Deployment nutzt noch die Synology.
+3. Wartungsfenster: `kubectl scale deploy/opencloud -n opencloud --replicas=0` (vorher ArgoCD-Auto-Sync
+   für `opencloud` und `root-infrastructure` aus, sonst skaliert selfHeal zurück).
+4. Kopier-Pod mit beiden PVCs, `rsync -aHAX --numeric-ids /src/ /dst/` (Erweiterte Attribute sind Pflicht).
+5. In `opencloud.yaml` `claimName: opencloud-data-truenas` setzen, `storage-synology.yaml` aus der
+   Kustomization nehmen (PV bleibt dank `Retain`/`Prune=false` erhalten), pushen, Auto-Sync wieder an.
+6. Nach einigen Wochen: PV `opencloud-data-synology` manuell löschen, LUN auf der Synology entfernen.
+
+Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueNAS sollen.
+
+---
+
+## 9. Offene Punkte / vor dem Rollout zu verifizieren
+
+- [ ] Hetzner: Port-25-Freischaltung, IPv6-PTR (5.1)
+- [ ] Cloudflare: alle Records aus 5.7 (heute fehlen sie öffentlich)
+- [ ] Synology: LUN/Target/IQN/LUN-Nummer (5.6)
+- [ ] Stalwart-1.x-Feldnamen beim Einrichten gegen das WebUI abgleichen (Doku-Stand 1.2.4)
+- [ ] `linuxserver/wireguard` im Pod mit `Table = off` – erster Start: `kubectl logs … -c wireguard`, `ip rule` prüfen
+- [ ] OpenCloud: Rolle „User Light“ / E-Mail-Gastzugang mit eingebautem IDM
+- [ ] Absenderadressen von Vaultwarden/ChromeIQ vs. SPF `-all` (5.7)
+- [ ] Monitoring-Probes (6.2)
+- [ ] OpenCloud Production-Releases ab April 2027 kostenpflichtig → Wechsel auf `opencloud-rolling` planen

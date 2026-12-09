@@ -1,0 +1,31 @@
+# Stalwart Mail-/Kalenderserver - Doku: docs/mail-cloud-gateway.md
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mail
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: mail
+  # Bewusst KEIN resources-finalizer: Loeschen der Application darf Daten
+  # (PVCs/PVs) nicht kaskadierend mitloeschen.
+spec:
+  project: default
+  source:
+    repoURL: git@git.reckeweg.io:achim/homelab-infrastructure.git
+    targetRevision: HEAD
+    path: gitops/config/mail
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mail
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        maxDuration: 2m

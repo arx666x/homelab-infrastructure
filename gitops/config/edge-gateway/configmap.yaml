@@ -1,0 +1,56 @@
+# =============================================================================
+# Edge-Gateway: WireGuard-Peer 10.200.0.3 + HAProxy (TCP, kein TLS-Aufbruch)
+#
+# VPS-HAProxy :443 --(PROXY v2)--> 10.200.0.3:8444 (dieser Pod, accept-proxy)
+#   --(PROXY v2, echte Client-IP)--> traefik-ext.traefik.svc:8444
+#   (Traefik-Entrypoint websecure-ext, terminiert TLS, routet nur die
+#    IngressRoutes mit entryPoints: [websecure-ext])
+#
+# Der VPS sieht nur verschluesselten Verkehr (TLS-Passthrough); die
+# Zertifikate bleiben im Cluster.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: edge-gateway
+  namespace: edge
+data:
+  wg0.conf.tpl: |
+    [Interface]
+    Address = 10.200.0.3/32
+    PrivateKey = __PRIVATE_KEY__
+
+    [Peer]
+    # VPS-Public-Key: Ausgabe von ansible/playbooks/mail-gateway.yml
+    PublicKey = 9KSq/PAD9TX44vhX7WQUUJooinksgxANn8tW8qnE+SQ=
+    Endpoint = 167.235.146.134:51820
+    # Nur der VPS - dieser Peer routet NICHTS ins Internet.
+    AllowedIPs = 10.200.0.1/32
+    PersistentKeepalive = 25
+
+  haproxy.cfg: |
+    global
+        log stdout format raw local0 info
+        maxconn 2000
+
+    resolvers k8s
+        parse-resolv-conf
+        hold valid 10s
+
+    defaults
+        log global
+        mode tcp
+        option tcplog
+        timeout connect 5s
+        # lange Timeouts: WebSockets (Vaultwarden-Sync), grosse Uploads (OpenCloud)
+        timeout client 1h
+        timeout server 1h
+
+    frontend ft_ext
+        # Annehmen NUR mit PROXY-Header. Die NetworkPolicy laesst aus dem
+        # Cluster nichts an diesen Port; der VPS-Verkehr kommt ueber wg0.
+        bind :8444 accept-proxy
+        default_backend bk_traefik
+
+    backend bk_traefik
+        server traefik traefik-ext.traefik.svc.cluster.local:8444 send-proxy-v2 resolvers k8s init-addr last,libc,none

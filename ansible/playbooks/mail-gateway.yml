@@ -1,0 +1,267 @@
+---
+# =============================================================================
+# mail-gateway.yml - Hetzner-VPS als oeffentlicher Einstiegspunkt
+#
+#   - WireGuard-Server 10.200.0.1 (Peers: Stalwart-Pod 10.200.0.2,
+#     edge-gateway-Pod 10.200.0.3 - beide verbinden sich AUSGEHEND aus dem
+#     Cluster, keine Portfreigabe/kein VPN-Client auf UDM/FritzBox noetig)
+#   - HAProxy (mode tcp, TLS-Passthrough, PROXY v2):
+#       25/465/587/993  -> 10.200.0.2 (Stalwart)
+#       443 (SNI-Allowlist) -> 10.200.0.3:8444 (edge-gateway -> Traefik)
+#   - nftables: nur 22, 25, 443, 465, 587, 993, 51820/udp offen;
+#     Forwarding NUR Stalwart -> Internet tcp/25 (ausgehende Mails mit VPS-IP)
+#   - fail2ban (sshd), unattended-upgrades, optional Geo-Filter
+#
+# Idempotent. Der VPS-WireGuard-Key wird auf dem VPS erzeugt und verlaesst ihn
+# nie; der Public Key wird am Ende ausgegeben.
+#
+#   cd ansible
+#   ansible-playbook -i inventory/mail-gateway.ini playbooks/mail-gateway.yml --check --diff
+#   ansible-playbook -i inventory/mail-gateway.ini playbooks/mail-gateway.yml
+#
+# Doku: docs/mail-cloud-gateway.md
+# =============================================================================
+- name: Mail-/Cloud-Gateway auf dem Hetzner-VPS einrichten
+  hosts: mail_gateway
+  become: true
+  gather_facts: true
+
+  vars:
+    wg_interface: wg0
+    wan_interface: "{{ ansible_facts['default_ipv4']['interface'] }}"
+    geo_enabled: "{{ geo_allow_countries | length > 0 }}"
+
+  pre_tasks:
+    - name: Peer-Public-Keys muessen gesetzt sein (seal-all-secrets.sh mail/edge)
+      ansible.builtin.assert:
+        that:
+          - not wg_peer_stalwart_pubkey.startswith('REPLACE')
+          - not wg_peer_edge_pubkey.startswith('REPLACE')
+        fail_msg: >-
+          wg_peer_*_pubkey in inventory/group_vars/mail_gateway.yml eintragen
+          (Ausgabe von ./gitops/sealed-secrets/seal-all-secrets.sh mail bzw. edge).
+
+    - name: Nur Debian wird unterstuetzt
+      ansible.builtin.assert:
+        that: ansible_facts['distribution'] == 'Debian'
+
+  tasks:
+    - name: Pakete installieren
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        name:
+          - wireguard-tools
+          - haproxy
+          - nftables
+          - fail2ban
+          - python3-systemd
+          - unattended-upgrades
+          - curl
+        state: present
+
+    - name: Automatische Sicherheitsupdates aktivieren
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+
+    - name: IPv4-Forwarding (nur fuer ausgehendes SMTP von Stalwart)
+      ansible.posix.sysctl:
+        name: net.ipv4.ip_forward
+        value: "1"
+        sysctl_file: /etc/sysctl.d/99-mail-gateway.conf
+        reload: true
+
+    # --- WireGuard -----------------------------------------------------------
+    - name: WireGuard-Private-Key erzeugen (nur falls nicht vorhanden)
+      ansible.builtin.shell: |
+        umask 077
+        wg genkey > /etc/wireguard/{{ wg_interface }}_private.key
+      args:
+        creates: "/etc/wireguard/{{ wg_interface }}_private.key"
+
+    - name: WireGuard-Public-Key ableiten
+      ansible.builtin.shell: |
+        wg pubkey < /etc/wireguard/{{ wg_interface }}_private.key > /etc/wireguard/{{ wg_interface }}_public.key
+      args:
+        creates: "/etc/wireguard/{{ wg_interface }}_public.key"
+
+    - name: WireGuard-Keys einlesen
+      ansible.builtin.slurp:
+        src: "/etc/wireguard/{{ item }}"
+      loop:
+        - "{{ wg_interface }}_private.key"
+        - "{{ wg_interface }}_public.key"
+      register: wg_keys
+      no_log: true
+
+    - name: WireGuard-Keys als Fakten setzen
+      ansible.builtin.set_fact:
+        wg_vps_private_key: "{{ (wg_keys.results[0].content | b64decode).strip() }}"
+        wg_vps_public_key: "{{ (wg_keys.results[1].content | b64decode).strip() }}"
+      no_log: true
+
+    - name: WireGuard-Konfiguration schreiben
+      ansible.builtin.template:
+        src: mail-gateway/wg0.conf.j2
+        dest: "/etc/wireguard/{{ wg_interface }}.conf"
+        mode: "0600"
+      notify: Restart WireGuard
+
+    - name: WireGuard aktivieren
+      ansible.builtin.systemd:
+        name: "wg-quick@{{ wg_interface }}"
+        enabled: true
+        state: started
+
+    # --- Geo-Filter (optional) -----------------------------------------------
+    - name: Geo-Update-Skript installieren
+      ansible.builtin.template:
+        src: mail-gateway/update-geo-allowlist.sh.j2
+        dest: /usr/local/sbin/update-geo-allowlist.sh
+        mode: "0755"
+      when: geo_enabled | bool
+
+    - name: Geo-Update systemd-Units installieren
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: update-geo-allowlist.service
+          content: |
+            [Unit]
+            Description=Geo-Allowlist fuer HAProxy aktualisieren
+            After=network-online.target
+            Wants=network-online.target
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/update-geo-allowlist.sh
+        - name: update-geo-allowlist.timer
+          content: |
+            [Unit]
+            Description=Geo-Allowlist woechentlich aktualisieren
+            [Timer]
+            OnCalendar=weekly
+            RandomizedDelaySec=6h
+            Persistent=true
+            [Install]
+            WantedBy=timers.target
+      when: geo_enabled | bool
+
+    - name: Geo-Allowlist initial erzeugen
+      ansible.builtin.command: /usr/local/sbin/update-geo-allowlist.sh --no-reload
+      args:
+        creates: /etc/haproxy/geo-allow.lst
+      when: geo_enabled | bool
+
+    - name: Geo-Timer aktivieren
+      ansible.builtin.systemd:
+        name: update-geo-allowlist.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: geo_enabled | bool
+
+    # --- HAProxy -------------------------------------------------------------
+    - name: SNI-Listen fuer HAProxy schreiben
+      ansible.builtin.copy:
+        dest: "/etc/haproxy/{{ item.file }}"
+        mode: "0644"
+        content: "{{ item.names | join('\n') }}\n"
+      loop:
+        - { file: allowed-sni.lst, names: "{{ https_allowed_sni }}" }
+        - { file: geo-restricted-sni.lst, names: "{{ geo_restricted_sni }}" }
+      notify: Reload HAProxy
+
+    - name: HAProxy-Konfiguration schreiben (mit Syntaxpruefung)
+      ansible.builtin.template:
+        src: mail-gateway/haproxy.cfg.j2
+        dest: /etc/haproxy/haproxy.cfg
+        mode: "0644"
+        validate: haproxy -c -f %s
+      notify: Reload HAProxy
+
+    # --- nftables ------------------------------------------------------------
+    # Eigene Tabelle "mailgw" statt "flush ruleset": die nftables-Tabelle von
+    # fail2ban bleibt beim Reload erhalten.
+    - name: nftables-Regeln schreiben (mit Syntaxpruefung)
+      ansible.builtin.template:
+        src: mail-gateway/nftables.conf.j2
+        dest: /etc/nftables.conf
+        mode: "0755"
+        validate: nft -c -f %s
+      notify: Reload nftables
+
+    - name: fail2ban fuer sshd (systemd-Journal, nftables)
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/mail-gateway.conf
+        mode: "0644"
+        content: |
+          [DEFAULT]
+          banaction = nftables-multiport
+          banaction_allports = nftables-allports
+          bantime = 1h
+          findtime = 10m
+          maxretry = 5
+
+          [sshd]
+          enabled = true
+          backend = systemd
+      notify: Restart fail2ban
+
+    - name: Dienste aktivieren
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - nftables
+        - haproxy
+        - fail2ban
+
+  post_tasks:
+    - name: Handler jetzt ausfuehren (fuer die Checks unten)
+      ansible.builtin.meta: flush_handlers
+
+    - name: WireGuard-Status (Handshakes erscheinen erst, wenn die Pods laufen)
+      ansible.builtin.command: wg show {{ wg_interface }} latest-handshakes
+      register: wg_hs
+      changed_when: false
+
+    - name: Ergebnis
+      ansible.builtin.debug:
+        msg:
+          - "======================================================================"
+          - "VPS WireGuard Public Key (in gitops/config/mail/wireguard-configmap.yaml"
+          - "und gitops/config/edge-gateway/configmap.yaml bei PublicKey eintragen):"
+          - "{{ wg_vps_public_key }}"
+          - "----------------------------------------------------------------------"
+          - "WAN-Interface: {{ wan_interface }} | Geo-Filter: {{ geo_allow_countries if geo_enabled | bool else 'aus' }}"
+          - "Letzte Handshakes (Peer-Key Unix-Zeit, 0 = noch nie):"
+          - "{{ wg_hs.stdout_lines }}"
+          - "======================================================================"
+
+  handlers:
+    - name: Restart WireGuard
+      ansible.builtin.systemd:
+        name: "wg-quick@{{ wg_interface }}"
+        state: restarted
+
+    - name: Reload HAProxy
+      ansible.builtin.systemd:
+        name: haproxy
+        state: reloaded
+
+    - name: Reload nftables
+      ansible.builtin.systemd:
+        name: nftables
+        state: reloaded
+
+    - name: Restart fail2ban
+      ansible.builtin.systemd:
+        name: fail2ban
+        state: restarted

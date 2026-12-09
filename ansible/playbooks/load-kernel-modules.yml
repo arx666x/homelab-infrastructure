@@ -24,6 +24,13 @@
         state: present
       ignore_errors: yes
     
+    # WireGuard fuer die Sidecars in mail/stalwart und edge/edge-gateway
+    # (docs/mail-cloud-gateway.md). Pods koennen das Modul nicht selbst laden.
+    - name: Load wireguard module
+      community.general.modprobe:
+        name: wireguard
+        state: present
+
     - name: Create modules-load configuration
       copy:
         content: |
@@ -33,6 +40,8 @@
           # Longhorn required modules
           iscsi_tcp
           nfs
+          # WireGuard-Sidecars (mail, edge-gateway)
+          wireguard
         dest: /etc/modules-load.d/k8s.conf
         mode: '0644'
     

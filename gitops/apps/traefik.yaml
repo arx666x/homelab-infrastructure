@@ -24,6 +24,11 @@ spec:
         ports:
           web:
             port: 80
+            # asDefault: Router OHNE explizite Entrypoints (Ingress ohne
+            # router.entrypoints-Annotation) haengen NUR an web/websecure -
+            # niemals am externen websecure-ext. Damit kann kein interner
+            # Dienst versehentlich ueber den VPS erreichbar werden.
+            asDefault: true
             http:
               redirections:
                 entryPoint:
@@ -31,6 +36,26 @@ spec:
                   scheme: https
           websecure:
             port: 443
+            asDefault: true
+          # Externer Zugang (ohne VPN) ueber Hetzner-VPS -> edge-gateway.
+          # Nur IngressRoutes mit entryPoints: [websecure-ext] sind hier
+          # erreichbar (mail, vault, cloud). Nicht am LoadBalancer exponiert;
+          # Service traefik-ext kommt aus gitops/config/edge-gateway/.
+          # Doku: docs/mail-cloud-gateway.md
+          websecure-ext:
+            port: 8444
+            expose:
+              default: false
+            exposedPort: 8444
+            protocol: TCP
+            # PROXY v2 vom edge-gateway (Pod-CIDR) -> echte Client-IP in
+            # X-Forwarded-For/X-Real-IP (Stalwart-Auto-Ban, Vaultwarden-Rate-Limit).
+            proxyProtocol:
+              trustedIPs:
+                - 10.42.0.0/16
+            http:
+              tls:
+                enabled: true
 
         ingressClass:
           enabled: true

@@ -1,0 +1,37 @@
+# =============================================================================
+# Stalwart - EXTERNER HTTPS-Zugang (ohne VPN) ueber den Hetzner-VPS
+#
+# Weg: Client -> VPS-HAProxy :443 (SNI-Allowlist, TLS-Passthrough)
+#      -> WireGuard -> edge-gateway -> Traefik-Entrypoint websecure-ext
+#      -> Service stalwart:8081
+#
+# Nur die Pfade, die Mail-/Kalender-Clients und fremde Mailserver brauchen.
+# Admin-UI (/admin, /api, /login, /account, /auth ...) ist extern NICHT
+# erreichbar - alles andere beantwortet Traefik mit 404.
+#
+# Gilt auch intern: mail.reckeweg.io hat bewusst KEINEN Pi-hole-Override und
+# loest ueberall auf die VPS-IP auf (ein Weg fuer IMAP/SMTP/DAV, ein Zertifikat).
+# =============================================================================
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: stalwart-external
+  namespace: mail
+  labels:
+    app: stalwart
+spec:
+  entryPoints:
+    - websecure-ext
+  routes:
+    - kind: Rule
+      match: >-
+        (Host(`mail.reckeweg.io`) || Host(`autoconfig.reckeweg.io`) ||
+        Host(`autodiscover.reckeweg.io`) || Host(`mta-sts.reckeweg.io`)) &&
+        (PathPrefix(`/.well-known/`) || PathPrefix(`/dav/`) ||
+        PathPrefix(`/jmap`) || Path(`/mail/config-v1.1.xml`) ||
+        PathPrefix(`/autodiscover/`))
+      services:
+        - name: stalwart
+          port: 8081
+  tls:
+    secretName: stalwart-tls

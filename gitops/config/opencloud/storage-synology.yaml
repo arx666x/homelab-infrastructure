@@ -1,0 +1,62 @@
+# =============================================================================
+# OpenCloud-Datenspeicher (UEBERGANG): iSCSI-LUN auf der Synology DS
+# (diskstation, 192.168.11.55), statisch eingebunden ueber den in Kubernetes
+# eingebauten iSCSI-Volume-Typ - KEIN zusaetzlicher CSI-Treiber noetig.
+# open-iscsi ist auf allen Nodes vorhanden (Longhorn-Voraussetzung).
+#
+# Warum Block-Device statt SMB/NFS: OpenCloud verlangt ein voll POSIX-
+# kompatibles Dateisystem (ext4/XFS/ZFS lokal, NFS erst ab v4.2 mit noac).
+# SMB (csi-driver-smb) scheidet aus. Die LUN wird vom Kubelet beim ersten
+# Einbinden mit ext4 formatiert.
+#
+# Manuelle Schritte in DSM (SAN Manager), Details in der Doku:
+#   - LUN "opencloud" (Thin Provisioning) anlegen, Groesse = spec.capacity
+#   - Target "opencloud" mit CHAP (Benutzer/Passwort = sealed-iscsi-chap-secret)
+#   - "Mehrere Sitzungen zulassen" AUS (ext4 darf nie doppelt gemountet werden)
+#   - IQN unten eintragen
+#
+# persistentVolumeReclaimPolicy Retain + Prune=false: Loeschen von PVC/App
+# laesst die Daten auf der Synology unberuehrt.
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: opencloud-data-synology
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  capacity:
+    storage: 500Gi            # = Groesse der LUN in DSM
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: opencloud
+    name: opencloud-data
+  iscsi:
+    targetPortal: 192.168.11.55:3260
+    iqn: iqn.2000-01.com.synology:diskstation.Target-1.9e9cc077025
+    lun: 1                    # Synology: erste zugeordnete LUN = 1 (DSM 7.1 zeigt keine Nummer an)
+    fsType: ext4
+    readOnly: false
+    chapAuthSession: true
+    secretRef:
+      name: opencloud-iscsi-chap
+      namespace: opencloud
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opencloud-data
+  namespace: opencloud
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: opencloud-data-synology
+  resources:
+    requests:
+      storage: 500Gi

@@ -1,0 +1,34 @@
+# =============================================================================
+# Stalwart WebUI (Administration + Konto-Self-Service) - NUR intern (LAN/VPN)
+# URL: https://stalwart.reckeweg.io
+# Pi-hole-Eintrag (ausserhalb GitOps, nur per Playbook):
+#   ansible-playbook -i inventory/hosts.ini playbooks/add-dns-entry.yml \
+#     -e dns_host=stalwart.reckeweg.io -e dns_ip=192.168.20.100
+# Dieser Host wird vom VPS-HAProxy NICHT durchgelassen (SNI-Allowlist).
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stalwart-admin
+  namespace: mail
+  labels:
+    app: stalwart
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - stalwart.reckeweg.io
+      secretName: stalwart-admin-tls
+  rules:
+    - host: stalwart.reckeweg.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: stalwart
+                port:
+                  number: 8081

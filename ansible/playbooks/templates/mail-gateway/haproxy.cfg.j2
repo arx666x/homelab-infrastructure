@@ -1,0 +1,64 @@
+# {{ ansible_managed }} - ansible/playbooks/mail-gateway.yml
+# Reiner TCP-Proxy: TLS wird NICHT aufgebrochen, Zertifikate bleiben im Cluster.
+global
+    log /dev/log local0
+    chroot /var/lib/haproxy
+    stats socket /run/haproxy/admin.sock mode 660 level admin
+    user haproxy
+    group haproxy
+    daemon
+    maxconn 4000
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    option dontlognull
+    timeout connect 10s
+    # IMAP IDLE (~29 min), WebSockets, grosse Uploads
+    timeout client 1h
+    timeout server 1h
+
+# Verbindungsrate pro Client-IP (IPv4 und IPv6)
+backend st_connrate
+    stick-table type ipv6 size 100k expire 10m store conn_rate(10s)
+
+# ---------------------------------------------------------------------------
+# Mail -> Stalwart-Pod {{ wg_peer_stalwart_ip }} (PROXY v2: echte Client-IP)
+# ---------------------------------------------------------------------------
+{% for p in mail_ports %}
+frontend ft_{{ p.name }}
+    bind [::]:{{ p.port }} v4v6
+{% if p.port != 25 %}
+    tcp-request connection track-sc0 src table st_connrate
+    tcp-request connection reject if { sc_conn_rate(0) gt {{ conn_rate_limit }} }
+{% if geo_enabled | bool and p.port in geo_restricted_ports %}
+    tcp-request connection reject unless { src -f /etc/haproxy/geo-allow.lst }
+{% endif %}
+{% endif %}
+    default_backend bk_{{ p.name }}
+
+backend bk_{{ p.name }}
+    server stalwart {{ wg_peer_stalwart_ip }}:{{ p.port }} send-proxy-v2
+
+{% endfor %}
+# ---------------------------------------------------------------------------
+# HTTPS :443 -> edge-gateway {{ wg_peer_edge_ip }}:8444 -> Traefik websecure-ext
+# Nur erlaubte SNI-Namen; alles andere wird hier verworfen.
+# ---------------------------------------------------------------------------
+frontend ft_https
+    bind [::]:443 v4v6
+    tcp-request connection track-sc0 src table st_connrate
+    tcp-request connection reject if { sc_conn_rate(0) gt {{ conn_rate_limit }} }
+    tcp-request inspect-delay 5s
+    tcp-request content reject unless { req.ssl_hello_type 1 }
+    tcp-request content reject unless { req.ssl_sni,lower -m str -f /etc/haproxy/allowed-sni.lst }
+{% if geo_enabled | bool %}
+    acl geo_sni req.ssl_sni,lower -m str -f /etc/haproxy/geo-restricted-sni.lst
+    acl geo_ok src -f /etc/haproxy/geo-allow.lst
+    tcp-request content reject if geo_sni !geo_ok
+{% endif %}
+    default_backend bk_edge
+
+backend bk_edge
+    server edge {{ wg_peer_edge_ip }}:8444 send-proxy-v2
