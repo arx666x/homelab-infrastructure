@@ -536,6 +536,12 @@ Fragen, die beim ersten Rollout aufkamen – mit der Antwort, die sich als richt
 | Was außer dem Passwort angeben? | Nichts: kein OTP (Mail-Apps können das nicht), kein Ablaufdatum, *Allowed IPs* leer (das graue `192.168.1.0/24` ist nur ein Platzhalter). Ausnahme `cloud@`: `10.42.0.0/16`. Später pro Gerät App-Passwörter. |
 | *Blocked IPs* ist leer – was löschen? | Nichts; dort erscheint nur etwas, wenn jemand gesperrt wurde. |
 
+**Clients (Mac/iPhone)**
+
+| Frage | Antwort |
+|---|---|
+| Mail.app richtet nur IMAP/SMTP ein (Mail + Notizen) – wo ist der Kalender? | Kalender und Kontakte sind getrennte Accounts (CalDAV/CardDAV). macOS: *Systemeinstellungen › Internetaccounts › Account hinzufügen › Anderen Account hinzufügen › CalDAV-Account* bzw. *CardDAV-Account*, Typ **Manuell**, Benutzer `achim@reckeweg.io`, Stalwart-Passwort, Server `mail.reckeweg.io`. Die Erkennung läuft über `_caldavs._tcp`/`_carddavs._tcp` (SRV → `mail.reckeweg.io:443`) und `/.well-known/caldav` → `/dav/cal` bzw. `/.well-known/carddav` → `/dav/card`. Fallback Typ **Erweitert**: Pfad `/dav/cal/` bzw. `/dav/card/`, Port 443, SSL an. iOS: *Einstellungen › Kalender › Accounts › Andere › CalDAV-Account*. Getestet 2026-12-10 (Mail, CalDAV, CardDAV auf dem Mac). Intern und extern identisch, da `mail` immer über den VPS läuft. |
+
 ---
 
 ## 6. Betrieb
