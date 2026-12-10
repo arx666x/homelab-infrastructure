@@ -124,8 +124,13 @@ spec:
           env:
             - name: STALWART_HOSTNAME
               value: "mail.reckeweg.io"
+            # Basis-URL fuer OAuth/WebUI-Login (Discovery, Client-ID, Callback).
+            # Bewusst die INTERNE Adresse: der Admin-Login funktioniert nur unter
+            # dieser URL, und stalwart.reckeweg.io ist nur per LAN/VPN erreichbar
+            # (Pi-hole -> Traefik websecure). Mail/CalDAV/CardDAV von aussen nutzen
+            # Passwoerter, die .well-known-Weiterleitungen folgen dem Host-Header.
             - name: STALWART_PUBLIC_URL
-              value: "https://mail.reckeweg.io"
+              value: "https://stalwart.reckeweg.io"
           ports:
             - name: smtp
               containerPort: 25
