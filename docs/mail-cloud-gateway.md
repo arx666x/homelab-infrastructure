@@ -5,7 +5,7 @@
 
 | Dienst | URL / Host | Namespace / ArgoCD-App | Version |
 |---|---|---|---|
-| Stalwart (Mail, CalDAV, CardDAV, JMAP) | `mail.reckeweg.io`, Admin über Port-Forward (5.5) | `mail` / `mail` | `stalwartlabs/stalwart:v1.2.4` |
+| Stalwart (Mail, CalDAV, CardDAV, JMAP) | `mail.reckeweg.io`, Admin intern `https://stalwart.reckeweg.io/admin` | `mail` / `mail` | `stalwartlabs/stalwart:v1.2.4` |
 | OpenCloud (Dateien, Freigaben) | `cloud.reckeweg.io` | `opencloud` / `opencloud` | `opencloudeu/opencloud:9.1.1` (Production-Linie) |
 | Vaultwarden (besteht schon) | `vault.reckeweg.io` | `vaultwarden` / `vaultwarden` | 1.37.5 |
 | Edge-Gateway (WireGuard + HAProxy) | – | `edge` / `edge-gateway` | HAProxy 3.2, linuxserver/wireguard |
@@ -28,7 +28,7 @@ alles andere (ArgoCD, Gitea, Grafana, Stalwart-Admin …) verwirft der VPS schon
 | Mail (IMAP 993, SMTP-Submission 465/587) | über VPS (kein Split-DNS) | über VPS | nur Konten in Stalwart = Familie |
 | Mail-Empfang (SMTP 25) | – | weltweit (fremde Mailserver) | – |
 | Kalender/Kontakte (CalDAV/CardDAV) | über VPS | über VPS, nur DAV-/JMAP-/Autoconfig-Pfade | Familie |
-| Stalwart-Admin & Konto-Self-Service | `https://mail.reckeweg.io/admin` per `/etc/hosts` + Port-Forward (5.5) | **gesperrt** | Admin |
+| Stalwart-Admin & Konto-Self-Service | `https://stalwart.reckeweg.io/admin` (LAN/VPN) | **gesperrt** | Admin |
 | Vaultwarden | direkt (Pi-hole → Traefik) | über VPS, `/admin` gesperrt | Familie (nur per Einladung, 2FA Pflicht) |
 | OpenCloud | direkt (Pi-hole → Traefik) | über VPS, komplette App | Familie **und** externe Gäste |
 
@@ -269,15 +269,23 @@ Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach de
 > **Rollout-Erfahrung (2026-12-10):** Der Assistent fragt nur DataStore, Hostname, DNS-Modus (*manuell*
 > lassen) und legt `admin@reckeweg.io` an. Listener, Domain und Konten kommen danach im normalen WebUI.
 > Nach dem Assistenten verlangt Stalwart einen Neustart (`kubectl rollout restart deploy/stalwart -n mail`),
-> ebenso nach Listener-Änderungen. **Login danach nur unter `https://mail.reckeweg.io/admin`** – über
-> `127.0.0.1:8080` oder `stalwart.reckeweg.io` kommt „unknown client id“. Zugang:
+> ebenso nach Listener-Änderungen. **Der WebUI-Login ist an `STALWART_PUBLIC_URL` gebunden** – unter jeder
+> anderen Adresse kommt „unknown client id“. Seit 2026-12-10 steht sie auf der internen Adresse
+> `https://stalwart.reckeweg.io` → Admin einfach unter **https://stalwart.reckeweg.io/admin** (LAN/VPN).
+> Das betrifft nur OAuth; Mail/CalDAV/CardDAV extern nutzen Passwörter, die `.well-known`-Weiterleitungen
+> folgen dem Host-Header (geprüft, Abnahme danach erneut grün).
+>
+> Bei der **Ersteinrichtung** (bevor der Listener 8081 existiert) bleibt nur der Umweg über
+> `/etc/hosts` + Port-Forward auf den Stalwart-Listener 443:
 >
 > ```bash
-> echo "127.0.0.1 mail.reckeweg.io" | sudo tee -a /etc/hosts
+> echo "127.0.0.1 stalwart.reckeweg.io" | sudo tee -a /etc/hosts
 > sudo KUBECONFIG=$HOME/.kube/config kubectl port-forward -n mail deploy/stalwart 443:443
-> # privates Browserfenster: https://mail.reckeweg.io/admin  (Zertifikatswarnung bis Schritt 5 erledigt ist)
-> sudo sed -i '' '/127.0.0.1 mail.reckeweg.io/d' /etc/hosts   # danach wieder entfernen!
+> # privates Browserfenster: https://stalwart.reckeweg.io/admin
+> sudo sed -i '' '/127.0.0.1 stalwart.reckeweg.io/d' /etc/hosts   # danach wieder entfernen
 > ```
+>
+> (Beim Rollout 2026-12-10 lief das noch mit `mail.reckeweg.io`, weil `STALWART_PUBLIC_URL` damals darauf stand.)
 >
 > Echte WebUI-Pfade (1.2.4): siehe `docs/upgrades/stalwart.md`.
 
@@ -294,7 +302,7 @@ Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach de
    | submission | smtp | `0.0.0.0:587` | STARTTLS |
    | imaps | imap | `0.0.0.0:993` | `implicitTls: true` |
    | http-traefik | http | `0.0.0.0:8081` | **kein** TLS (Traefik terminiert) |
-   | (Default) | http | `:443` | TLS – **behalten** als Admin-Zugang per Port-Forward, extern nicht erreichbar |
+   | (Default) | http | `:443` | TLS – behalten als Notfall-Admin-Zugang per Port-Forward, extern nicht erreichbar |
    | (Default) | http | `:8080` | Recovery-Port, bleibt |
    Kein Listener auf 80, 110/995, 143, 4190 (Default-Listener 995/4190 gelöscht).
 3. **Proxy-Netze** (Settings → Network → General, `proxyTrustedNetworks`): `10.200.0.1/32`.
@@ -329,8 +337,7 @@ Seit 1.0 liegt die Konfiguration in Stalwarts Datenbank. Feldnamen unten nach de
     nur Passwort, kein OTP; `cloud@` mit *Allowed IPs* `10.42.0.0/16`): je Familienmitglied ein Konto (`vorname@reckeweg.io`), Aliase nach Bedarf, Postmaster-,
     `dmarc@`- und `tls-reports@`-Alias auf den Admin. Zusätzlich ein Konto `cloud@reckeweg.io`
     (nur zum Senden, für OpenCloud). App-Passwörter pro Gerät statt Hauptpasswort verwenden.
-11. Admin-Zugang künftig per Port-Forward (siehe Kasten oben). Der interne Ingress `stalwart.reckeweg.io` liefert
-    zwar aus, der Login scheitert dort aber an der OAuth-Bindung an `mail.reckeweg.io` (offen, Abschnitt 9). Notfall-Zugang:
+11. Admin-Zugang: `https://stalwart.reckeweg.io/admin` (intern, Pi-hole → Traefik → Stalwart :8081). Notfall-Zugang:
     Env `STALWART_RECOVERY_ADMIN=admin:<pw>` temporär setzen (nie dauerhaft).
 
 ### 5.6 OpenCloud einrichten
@@ -511,10 +518,10 @@ Fragen, die beim ersten Rollout aufkamen – mit der Antwort, die sich als richt
 |---|---|
 | Alertmanager meldet CrashLoop und „replicas not in sync“ | CrashLoop war der alte Pod (WireGuard/s6, behoben). „Not in sync“ ist die Readiness-Probe auf 8081 – verschwindet, sobald der Listener `http-traefik` existiert. |
 | `Failed to create database directory … Permission denied` | fsGroup fehlte (behoben, `docs/upgrades/stalwart.md`). |
-| Nach dem Setup verlangt Stalwart einen Restart | `kubectl rollout restart deploy/stalwart -n mail`, danach Port-Forward neu starten. Gilt auch nach Listener-Änderungen. |
+| Nach dem Setup verlangt Stalwart einen Restart | `kubectl rollout restart deploy/stalwart -n mail` (ggf. Port-Forward neu starten). Gilt auch nach Listener-Änderungen. |
 | Assistent: Listener, Domain, DKIM werden nicht abgefragt | Richtig – der Assistent legt nur DataStore, Hostname und `admin@reckeweg.io` an; alles andere im normalen WebUI. |
 | DNS im Assistenten auf „manuell“ lassen? | Ja. Stalwart bekommt keinen Cloudflare-Zugang; Records trägst du selbst ein. |
-| Login: „unknown client id“ | Login nur unter `https://mail.reckeweg.io/admin` → `/etc/hosts` + Port-Forward 443 (Kasten in 5.5). |
+| Login: „unknown client id“ | Login nur unter der Adresse in `STALWART_PUBLIC_URL`. Anfangs `mail.reckeweg.io` (nur per `/etc/hosts` + Port-Forward erreichbar, weil `mail` immer auf den VPS zeigt und dort Admin-Pfade gesperrt sind). Seit 2026-12-10 auf `https://stalwart.reckeweg.io` umgestellt → Admin direkt intern. |
 | Welche Listener-ID für 8081? | Frei wählbar, eindeutig: `http-traefik` (HTTP, `0.0.0.0:8081`, TLS aus). |
 | Zertifikat lässt sich nicht als Default markieren | Nicht nötig, Auswahl per SNI. |
 | TLS-Ciphers/Protokolle abschalten? | Nein. rustls kann nur TLS 1.2/1.3; TLS 1.2 wird für fremde MTAs auf Port 25 gebraucht. |
@@ -628,7 +635,7 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 - [ ] Hetzner: Port-25-Freischaltung (Ticket); IPv6 entfällt, solange der VPS keine hat (5.1)
 - [ ] Versandtest + mail-tester.com/port25-Check nach der Freischaltung (7), dabei `localIps` 10.200.0.2 verifizieren (Ziel sieht 167.235.146.134)
 - [ ] Test vom Mobilfunk-Hotspot ohne VPN (7)
-- [ ] Interner Ingress `stalwart.reckeweg.io` ist wegen der OAuth-Bindung an `mail.reckeweg.io` nutzlos → entfernen oder Admin-Zugang anders lösen (5.5)
+- [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig
 - [ ] DMARC `p=none` → `quarantine` (ca. 2026-12-31) → `reject`; MTA-STS `testing` → `enforce` nach 2 Wochen ohne TLS-RPT-Fehler
 - [ ] Vaultwarden: Org-Richtlinie „Zweistufige Anmeldung erforderlich“ (5.8) – war vor der Freigabe zu setzen
 - [x] Cloudflare: alle Records aus 5.7 (2026-12-10)
