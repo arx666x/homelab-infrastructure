@@ -1,7 +1,7 @@
 # Mail, Kalender, Vaultwarden & OpenCloud – extern über den Hetzner-VPS
 
 **Homelab SERI – reckeweg.io** · Stand: 2026-12-10 · Status: **ausgerollt** (main `cf1d43b` + Fixes, 2026-12-09/10)
-— Port 25 ausgehend offen; offen: echter Versandtest (mail-tester), siehe Abschnitt 9
+— Versand/Empfang geprüft (mail-tester 10/10), Restpunkte siehe Abschnitt 9
 
 | Dienst | URL / Host | Namespace / ArgoCD-App | Version |
 |---|---|---|---|
@@ -633,7 +633,7 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 ## 9. Offene Punkte / vor dem Rollout zu verifizieren
 
 - [x] Hetzner: Port 25 ausgehend offen (geprüft 2026-12-10: Gmail, IONOS, iCloud antworten mit 220 – vom VPS und durch den Tunnel mit Quelle 10.200.0.2); IPv6 entfällt (5.1)
-- [ ] Versandtest + mail-tester.com/port25-Check nach der Freischaltung (7), dabei `localIps` 10.200.0.2 verifizieren (Ziel sieht 167.235.146.134)
+- [x] Versandtest 2026-12-10 (Mail.app, 465): mail-tester.com **10/10** (einziger Hinweis `List-Unsubscribe` – nur für Massenmails relevant); port25-Verifier: SPF pass, iprev pass, DKIM-RSA pass, DKIM-Ed25519 `permerror (unsupported signature algorithm)` – erwartet, der Verifier kennt Ed25519 (RFC 8463) nicht, Empfänger ignorieren unbekannte Algorithmen. Antwort kam per Port 25 rein → Empfang von außen funktioniert. `localIps` wirkt (iprev/PTR pass).
 - [ ] Test vom Mobilfunk-Hotspot ohne VPN (7)
 - [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig, Login von Achim bestätigt
 - [ ] DMARC `p=none` → `quarantine` (ca. 2026-12-31) → `reject`; MTA-STS `testing` → `enforce` nach 2 Wochen ohne TLS-RPT-Fehler
