@@ -76,6 +76,12 @@ spec:
       # Damit der cert-reloader Stalwart per SIGHUP die Zertifikate neu laden
       # lassen kann.
       shareProcessNamespace: true
+      # Image laeuft als stalwart (UID/GID 2000); ohne fsGroup gehoeren die
+      # Longhorn-Volumes root -> "Failed to create database directory
+      # /var/lib/stalwart/data: Permission denied" im Setup-Assistenten.
+      securityContext:
+        fsGroup: 2000
+        fsGroupChangePolicy: OnRootMismatch
       terminationGracePeriodSeconds: 60
       affinity:
         nodeAffinity:
