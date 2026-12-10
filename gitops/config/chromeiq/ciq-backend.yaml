@@ -74,7 +74,7 @@ spec:
                     values: [amd64]
       containers:
         - name: ciq-backend
-          image: gitea.reckeweg.io/achim/ciq-backend:1.9.0
+          image: gitea.reckeweg.io/achim/ciq-backend:1.10.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
