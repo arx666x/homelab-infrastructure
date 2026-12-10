@@ -635,7 +635,7 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 - [ ] Hetzner: Port-25-Freischaltung (Ticket); IPv6 entfällt, solange der VPS keine hat (5.1)
 - [ ] Versandtest + mail-tester.com/port25-Check nach der Freischaltung (7), dabei `localIps` 10.200.0.2 verifizieren (Ziel sieht 167.235.146.134)
 - [ ] Test vom Mobilfunk-Hotspot ohne VPN (7)
-- [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig
+- [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig, Login von Achim bestätigt
 - [ ] DMARC `p=none` → `quarantine` (ca. 2026-12-31) → `reject`; MTA-STS `testing` → `enforce` nach 2 Wochen ohne TLS-RPT-Fehler
 - [ ] Vaultwarden: Org-Richtlinie „Zweistufige Anmeldung erforderlich“ (5.8) – war vor der Freigabe zu setzen
 - [x] Cloudflare: alle Records aus 5.7 (2026-12-10)
