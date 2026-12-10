@@ -542,6 +542,15 @@ Fragen, die beim ersten Rollout aufkamen – mit der Antwort, die sich als richt
 |---|---|
 | Mail.app richtet nur IMAP/SMTP ein (Mail + Notizen) – wo ist der Kalender? | Kalender und Kontakte sind getrennte Accounts (CalDAV/CardDAV). macOS: *Systemeinstellungen › Internetaccounts › Account hinzufügen › Anderen Account hinzufügen › CalDAV-Account* bzw. *CardDAV-Account*, Typ **Manuell**, Benutzer `achim@reckeweg.io`, Stalwart-Passwort, Server `mail.reckeweg.io`. Die Erkennung läuft über `_caldavs._tcp`/`_carddavs._tcp` (SRV → `mail.reckeweg.io:443`) und `/.well-known/caldav` → `/dav/cal` bzw. `/.well-known/carddav` → `/dav/card`. Fallback Typ **Erweitert**: Pfad `/dav/cal/` bzw. `/dav/card/`, Port 443, SSL an. iOS: *Einstellungen › Kalender › Accounts › Andere › CalDAV-Account*. Getestet 2026-12-10 (Mail, CalDAV, CardDAV auf Mac und iPhone; iPhone-Versand intern und über Mobilfunk). Intern und extern identisch, da `mail` immer über den VPS läuft. |
 
+**OpenCloud**
+
+| Frage | Antwort |
+|---|---|
+| Login als `admin` scheitert, Log: `idm … bind_dn uid=admin … invalid credentials` | Beim Versiegeln wurde das Passwort vertippt (verdeckt, nur einmal abgefragt – seit 2026-12-10 fragt das Skript doppelt). OpenCloud übernimmt `IDM_ADMIN_PASSWORD` beim ersten Start, also gilt der Wert im Secret: `KUBECONFIG=~/.kube/config kubectl get secret opencloud-secret -n opencloud -o jsonpath='{.data.admin-password}' \| base64 -d \| pbcopy`, damit anmelden, im UI sofort ändern, neues Passwort nach Vaultwarden. Das Secret danach **nicht** neu versiegeln – es wirkt nur beim allerersten Start. Vergleich Secret ↔ Vaultwarden in zsh: `read -rs "pw?…"` (nicht `read -p`, das heißt in zsh „Coprozess“). |
+| Bitwarden schlägt den Eintrag nicht vor | Im Eintrag fehlt die URI: `https://cloud.reckeweg.io` eintragen (Login liegt unter `/signin/…` auf demselben Host). |
+| Wie legt man Konten an? | Als `admin`: App-Raster › *Admin-Einstellungen › Benutzer › + Neuer Benutzer* (Benutzername = Login, E-Mail für Benachrichtigungen, langes Passwort – kein MFA). Rolle „Benutzer“ prüfen. Keine Selbstregistrierung. |
+| Müssen die Daten auf dem iSCSI-Share liegen? | Sie liegen automatisch dort: `/var/lib/opencloud` ist die 500-GB-LUN (`opencloud-data`), die Konfiguration `/etc/opencloud` liegt auf Longhorn (`opencloud-config`, nie löschen). Die LUN ist ein Blockgerät mit ext4 und OpenCloud-eigener Ablage (Blobs nach ID) – **kein** Ordner, den man in DSM durchsuchen oder befüllen kann. Daten nur über Web, Desktop- oder Mobil-App hochladen. Backup: LUN-Snapshot/Hyper Backup in DSM plus Longhorn-Backup von `opencloud-config`; beides zusammen nötig. |
+
 ---
 
 ## 6. Betrieb

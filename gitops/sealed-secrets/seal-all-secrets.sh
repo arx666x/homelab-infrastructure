@@ -88,8 +88,17 @@ seal_new() {
     # Usernames, Hostnames, E-Mails etc. dürfen sichtbar eingegeben werden -
     # einfacher zu tippen/kontrollieren, ohne Sicherheitsgewinn beim Maskieren.
     if [[ "$key" =~ (password|passwd|token|secret) ]]; then
-      read -rsp "  $name / $key: " val
-      echo ""
+      # Verdeckt eingegeben -> zweimal abfragen (Tippfehler beim
+      # OpenCloud-Admin-Passwort 2026-12-10 erst beim Login aufgefallen).
+      while true; do
+        read -rsp "  $name / $key: " val
+        echo ""
+        read -rsp "  $name / $key (wiederholen): " val2
+        echo ""
+        [[ "$val" == "$val2" ]] && break
+        echo "  Eingaben stimmen nicht ueberein - bitte erneut."
+      done
+      unset val2
     else
       read -rp "  $name / $key: " val
     fi
