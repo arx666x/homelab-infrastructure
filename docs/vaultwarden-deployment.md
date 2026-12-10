@@ -320,6 +320,8 @@ Ohne `IP_HEADER` sieht Vaultwarden die Proxy-IP; Login-Rate-Limits gelten dann p
 `IP_HEADER_TRUSTED_PROXIES` ändern ab 1.37.4 ihre Semantik, und seit 1.37.5 stoppt eine ungültige
 Konfiguration den Start – nur bewusst und mit Test setzen.
 
+**Stand 2026-12-10:** nicht nötig. Traefik setzt `X-Real-IP` aus dem PROXY-v2-Header (intern und über den Hetzner-VPS), das ist Vaultwardens Default-`IP_HEADER`. Geprüft per Fehl-Login über den VPS: Log zeigt `Username or password is incorrect. … IP: <öffentliche Client-IP>`, interne Logins die LAN-IP.
+
 ### Updates
 
 Manuell, siehe `docs/upgrades/vaultwarden.md` (bewusst nicht im upgrade-agent registriert).

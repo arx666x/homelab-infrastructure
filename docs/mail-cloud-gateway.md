@@ -637,7 +637,7 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 - [ ] Test vom Mobilfunk-Hotspot ohne VPN (7)
 - [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig, Login von Achim bestätigt
 - [ ] DMARC `p=none` → `quarantine` (ca. 2026-12-31) → `reject`; MTA-STS `testing` → `enforce` nach 2 Wochen ohne TLS-RPT-Fehler
-- [ ] Vaultwarden: Org-Richtlinie „Zweistufige Anmeldung erforderlich“ (5.8) – war vor der Freigabe zu setzen
+- [x] Vaultwarden (5.8, 2026-12-10): Org-Richtlinie „Zweistufige Anmeldung erforderlich“ aktiv (Achim + Susann TOTP eingerichtet, Wiederherstellungscodes gesichert); `SIGNUPS_ALLOWED=false` im Pod und extern bestätigt (`/identity/accounts/register/send-verification-email` → „Registration not allowed“); Fehl-Login über den VPS erscheint im Log mit echter öffentlicher Client-IP – Default-`IP_HEADER` (`X-Real-IP`) reicht, kein `IP_HEADER_TRUSTED_PROXIES` nötig. Neue Mitglieder (Patrick, Lisa) erst nach eigener 2FA-Einrichtung beitrittsfähig.
 - [x] Cloudflare: alle Records aus 5.7 (2026-12-10)
 - [x] Synology: LUN/Target/IQN/LUN-Nummer (5.6, 2026-12-09)
 - [x] Stalwart-1.x-Feldnamen gegen das WebUI abgeglichen (5.5, `docs/upgrades/stalwart.md`)
