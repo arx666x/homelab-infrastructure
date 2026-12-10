@@ -151,9 +151,9 @@ for h in mail mta-sts vault cloud; do cert_check "${h}.${DOMAIN}" 443; done
 # ------------------------------------------------------------------------------
 info "6. Web-Endpunkte extern"
 c=$(https_code "$MAIL_HOST" "/.well-known/caldav")
-echo "$c" | grep -qE '^(200|207|301|302|401)$' && pass "CalDAV well-known (HTTP $c)" || fail "CalDAV well-known HTTP $c"
+echo "$c" | grep -qE '^(200|207|301|302|307|308|401)$' && pass "CalDAV well-known (HTTP $c)" || fail "CalDAV well-known HTTP $c"
 c=$(https_code "$MAIL_HOST" "/.well-known/carddav")
-echo "$c" | grep -qE '^(200|207|301|302|401)$' && pass "CardDAV well-known (HTTP $c)" || fail "CardDAV well-known HTTP $c"
+echo "$c" | grep -qE '^(200|207|301|302|307|308|401)$' && pass "CardDAV well-known (HTTP $c)" || fail "CardDAV well-known HTTP $c"
 c=$(https_code "autoconfig.${DOMAIN}" "/mail/config-v1.1.xml?emailaddress=test@${DOMAIN}")
 [ "$c" = "200" ] && pass "Thunderbird-Autoconfig (HTTPS) 200" || fail "Autoconfig HTTP $c"
 pol=$(curl -s --max-time 10 --resolve "mta-sts.${DOMAIN}:443:${VPS_IPV4}" "https://mta-sts.${DOMAIN}/.well-known/mta-sts.txt")
