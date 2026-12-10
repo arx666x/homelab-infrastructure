@@ -420,7 +420,10 @@ Am Ende zeigt das Skript **einmalig** ein 16-stelliges CHAP-Passwort → Fenster
 
 **In OpenCloud** (`https://cloud.reckeweg.io`, Benutzer `admin`):
 
-- Familienkonten unter *Admin-Einstellungen → Benutzer* anlegen, Admin-Konto nur zur Verwaltung nutzen.
+- Familienkonten unter *App-Raster (oben rechts) → Admin-Einstellungen → Benutzer* mit dem großen
+  **„Neu“-Button in der linken Seitenleiste** anlegen (seit 6.x gibt es keinen „Neuer Benutzer“-Button
+  über der Liste mehr, [opencloud#2728](https://github.com/opencloud-eu/opencloud/issues/2728)).
+  Admin-Konto nur zur Verwaltung nutzen.
 - **Externe Gäste:**
   - *Freigabe-Link* (kein Konto): Passwort ist erzwungen (auch für beschreibbare Links), immer ein
     Ablaufdatum setzen. Für „schick mir mal die Fotos“ der Standardweg.
@@ -548,8 +551,55 @@ Fragen, die beim ersten Rollout aufkamen – mit der Antwort, die sich als richt
 |---|---|
 | Login als `admin` scheitert, Log: `idm … bind_dn uid=admin … invalid credentials` | Beim Versiegeln wurde das Passwort vertippt (verdeckt, nur einmal abgefragt – seit 2026-12-10 fragt das Skript doppelt). OpenCloud übernimmt `IDM_ADMIN_PASSWORD` beim ersten Start, also gilt der Wert im Secret: `KUBECONFIG=~/.kube/config kubectl get secret opencloud-secret -n opencloud -o jsonpath='{.data.admin-password}' \| base64 -d \| pbcopy`, damit anmelden, im UI sofort ändern, neues Passwort nach Vaultwarden. Das Secret danach **nicht** neu versiegeln – es wirkt nur beim allerersten Start. Vergleich Secret ↔ Vaultwarden in zsh: `read -rs "pw?…"` (nicht `read -p`, das heißt in zsh „Coprozess“). |
 | Bitwarden schlägt den Eintrag nicht vor | Im Eintrag fehlt die URI: `https://cloud.reckeweg.io` eintragen (Login liegt unter `/signin/…` auf demselben Host). |
-| Wie legt man Konten an? | Als `admin`: App-Raster › *Admin-Einstellungen › Benutzer › + Neuer Benutzer* (Benutzername = Login, E-Mail für Benachrichtigungen, langes Passwort – kein MFA). Rolle „Benutzer“ prüfen. Keine Selbstregistrierung. |
+| Wie legt man Konten an? Als Admin gibt es keinen Menüeintrag | Als `admin`: App-Raster (oben rechts) › *Admin-Einstellungen › Benutzer*, dann der große **„Neu“**-Button **links in der Seitenleiste** (über der Liste gibt es seit 6.x keinen Button mehr, opencloud#2728) (Benutzername = Login, E-Mail für Benachrichtigungen, langes Passwort – kein MFA). Rolle „Benutzer“ prüfen. Keine Selbstregistrierung. |
 | Müssen die Daten auf dem iSCSI-Share liegen? | Sie liegen automatisch dort: `/var/lib/opencloud` ist die 500-GB-LUN (`opencloud-data`), die Konfiguration `/etc/opencloud` liegt auf Longhorn (`opencloud-config`, nie löschen). Die LUN ist ein Blockgerät mit ext4 und OpenCloud-eigener Ablage (Blobs nach ID) – **kein** Ordner, den man in DSM durchsuchen oder befüllen kann. Daten nur über Web, Desktop- oder Mobil-App hochladen. Backup: LUN-Snapshot/Hyper Backup in DSM plus Longhorn-Backup von `opencloud-config`; beides zusammen nötig. |
+
+### 5.11 Benutzung im Alltag (Kurzanleitung)
+
+Für alle Familienmitglieder. Intern und unterwegs gelten dieselben Adressen, ein VPN ist nicht nötig.
+
+| Dienst | Adresse | Anmeldung | Apps |
+|---|---|---|---|
+| Mail | `mail.reckeweg.io` – IMAP 993 (SSL), SMTP 465 (SSL) oder 587 (STARTTLS) | volle Adresse `vorname@reckeweg.io` + Stalwart-Passwort | Apple Mail, Thunderbird (Autoconfig), jede IMAP-App. **Kein Webmail.** |
+| Kalender / Kontakte | `mail.reckeweg.io` (CalDAV/CardDAV, findet den Pfad selbst) | wie Mail | Apple Kalender/Kontakte, Thunderbird, DAVx⁵ (Android) |
+| Passwörter | `https://vault.reckeweg.io` | E-Mail + Master-Passwort + **2FA (Pflicht)** | Bitwarden-App, Browser-Erweiterung (Server: *selbst gehostet*) |
+| Dateien | `https://cloud.reckeweg.io` | OpenCloud-Benutzername + Passwort (kein MFA) | Browser, OpenCloud Desktop (Mac/Windows), OpenCloud-App (iOS/Android) |
+
+**Einrichten**
+
+- **Mail auf Mac/iPhone:** *Internetaccounts* bzw. *Einstellungen › Mail › Accounts › Anderer Account*,
+  Servername `mail.reckeweg.io`, Benutzername = volle Adresse.
+- **Kalender/Kontakte:** zusätzlich je einen *CalDAV*- und *CardDAV*-Account anlegen (Mail.app bringt sie
+  nicht mit), Typ *Manuell*, Server `mail.reckeweg.io` – Details in 5.10 *Clients*.
+- **Bitwarden:** in App/Erweiterung vor dem Login *Selbst gehostet* wählen, Server-URL
+  `https://vault.reckeweg.io`. Damit Autofill einen Eintrag vorschlägt, muss im Eintrag die **URI** stehen.
+- **OpenCloud-Apps:** nur `https://cloud.reckeweg.io` eingeben, die Anmeldung läuft im Browser.
+  Desktop-App: einen Ordner zum Synchronisieren wählen; große Bestände so statt per Browser hochladen.
+
+**Teilen in OpenCloud**
+
+- Mit Familienmitgliedern: Datei/Ordner › *Teilen* › Name eingeben, Rolle *Kann ansehen* oder *Kann bearbeiten*.
+- Mit Externen ohne Konto: *Link erstellen* – Passwort ist Pflicht, **immer ein Ablaufdatum setzen**,
+  Passwort auf anderem Weg (Messenger, Anruf) als den Link weitergeben.
+- Freigabe-Benachrichtigungen kommen per Mail von `cloud@reckeweg.io`.
+
+**Neues Familienmitglied (Admin)**
+
+1. Stalwart (`https://stalwart.reckeweg.io/admin`, nur intern): *Management › Directory › Accounts* –
+   Name `vorname`, Domain `reckeweg.io`, Passwort.
+2. OpenCloud (`admin`): *Admin-Einstellungen › Benutzer › „Neu“ (linke Seitenleiste)*, E-Mail
+   `vorname@reckeweg.io`, Rolle *Benutzer*.
+3. Vaultwarden: in der Organisation „Familie“ einladen. Die Person muss **vor** dem Beitritt 2FA
+   einrichten (Richtlinie).
+4. Zugangsdaten persönlich übergeben, nicht per Mail.
+
+**Admin-Oberflächen** (bewusst nur intern / per VPN): Stalwart `https://stalwart.reckeweg.io/admin`,
+Vaultwarden `https://vault.reckeweg.io/admin`. OpenCloud-Verwaltung läuft über das normale Web-UI
+mit dem Konto `admin`.
+
+**Wenn etwas nicht geht:** Passwort mehrfach falsch → Stalwart sperrt die IP für einen Tag
+(*Blocked IPs*, 5.5). Unterwegs nichts erreichbar → erst im WLAN/VPN prüfen; geht es dort, liegt es
+am VPS oder Tunnel (Abschnitt 6).
 
 ---
 
