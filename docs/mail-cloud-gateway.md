@@ -1,7 +1,7 @@
 # Mail, Kalender, Vaultwarden & OpenCloud – extern über den Hetzner-VPS
 
 **Homelab SERI – reckeweg.io** · Stand: 2026-12-10 · Status: **ausgerollt** (main `cf1d43b` + Fixes, 2026-12-09/10)
-— offen: Hetzner-Port-25-Freischaltung (ausgehende Mails), siehe Abschnitt 9
+— Port 25 ausgehend offen; offen: echter Versandtest (mail-tester), siehe Abschnitt 9
 
 | Dienst | URL / Host | Namespace / ArgoCD-App | Version |
 |---|---|---|---|
@@ -632,7 +632,7 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 
 ## 9. Offene Punkte / vor dem Rollout zu verifizieren
 
-- [ ] Hetzner: Port-25-Freischaltung (Ticket); IPv6 entfällt, solange der VPS keine hat (5.1)
+- [x] Hetzner: Port 25 ausgehend offen (geprüft 2026-12-10: Gmail, IONOS, iCloud antworten mit 220 – vom VPS und durch den Tunnel mit Quelle 10.200.0.2); IPv6 entfällt (5.1)
 - [ ] Versandtest + mail-tester.com/port25-Check nach der Freischaltung (7), dabei `localIps` 10.200.0.2 verifizieren (Ziel sieht 167.235.146.134)
 - [ ] Test vom Mobilfunk-Hotspot ohne VPN (7)
 - [x] Interner Admin-Zugang: `STALWART_PUBLIC_URL=https://stalwart.reckeweg.io` (2026-12-10) – kein `/etc/hosts` mehr nötig, Login von Achim bestätigt

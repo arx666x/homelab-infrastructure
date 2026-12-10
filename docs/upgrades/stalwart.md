@@ -14,7 +14,7 @@
 | Datum | Von → Nach | Typ | Ausführung | Status | Begründung | Notiz |
 |---|---|---|---|---|---|---|
 | 2026-12-07 | Ersteinführung: v1.2.4 | — | Manuell | Offen – manueller Eingriff nötig | Manifeste vorbereitet (Branch `mail-cloud-gateway`), noch nicht ausgerollt | Konfiguration liegt in der DB, nicht im Repo |
-| 2026-12-09/10 | Rollout v1.2.4 | — | Manuell | Erfolgreich | Merge nach main (`cf1d43b`), Fixes `adf93aa` (WireGuard-Sidecar ohne s6), `9570d99` (fsGroup 2000), WebUI-Setup durch Achim | Abnahme 60 ok / 0 Fehler (`docs/mail-cloud-gateway.md` 7); ausgehend Port 25 bis zur Hetzner-Freischaltung gesperrt |
+| 2026-12-09/10 | Rollout v1.2.4 | — | Manuell | Erfolgreich | Merge nach main (`cf1d43b`), Fixes `adf93aa` (WireGuard-Sidecar ohne s6), `9570d99` (fsGroup 2000), WebUI-Setup durch Achim | Abnahme 60 ok / 0 Fehler (`docs/mail-cloud-gateway.md` 7); Port 25 ausgehend offen (2026-12-10 geprüft) |
 
 ## Manuelle Vorgehensweise
 
