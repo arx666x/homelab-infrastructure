@@ -67,10 +67,11 @@ spec:
               http:
                 preferred_ip_protocol: ip4
                 valid_status_codes: [200]
-                http_config:
-                  authorization:
-                    type: Bearer
-                    credentials_file: /etc/blackbox/homeassistant/token
+                # Client-Optionen stehen bei blackbox direkt unter http:
+                # (inline), ein http_config:-Block wird abgelehnt.
+                authorization:
+                  type: Bearer
+                  credentials_file: /etc/blackbox/homeassistant/token
                 fail_if_body_not_matches_regexp:
                   - '"recorder"'
             # 2) Datenbank lesbar: /api/history liest aus der Recorder-DB und
@@ -81,10 +82,11 @@ spec:
               http:
                 preferred_ip_protocol: ip4
                 valid_status_codes: [200]
-                http_config:
-                  authorization:
-                    type: Bearer
-                    credentials_file: /etc/blackbox/homeassistant/token
+                # Client-Optionen stehen bei blackbox direkt unter http:
+                # (inline), ein http_config:-Block wird abgelehnt.
+                authorization:
+                  type: Bearer
+                  credentials_file: /etc/blackbox/homeassistant/token
                 fail_if_body_not_matches_regexp:
                   - '"entity_id":\s*"sun\.sun"'
 
