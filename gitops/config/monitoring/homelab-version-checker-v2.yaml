@@ -543,7 +543,7 @@ metadata:
   labels:
     app: homelab-version-checker
 spec:
-  schedule: "0 5 * * 1"
+  schedule: "0 5 * * 6"   # Samstag 05:00 Europe/Berlin (vor upgrade-agent)
   timeZone: "Europe/Berlin"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3

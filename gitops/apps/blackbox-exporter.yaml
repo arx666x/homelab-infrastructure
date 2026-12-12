@@ -54,6 +54,49 @@ spec:
                 tls_config:
                   insecure_skip_verify: true
 
+            # Home Assistant Recorder (Container auf der diskstation). Anlass:
+            # Recorder 2026-11-30 bis 2026-12-12 unbemerkt tot, weil ein
+            # Alt-Container Port 5442 der Recorder-Postgres belegt hatte (TCP
+            # offen, Login schlug fehl). Deshalb ueber die HA-API pruefen statt
+            # per TCP auf Postgres.
+            # 1) Recorder geladen: schlaegt das Recorder-Setup fehl, fehlt
+            #    "recorder" in der Komponentenliste von /api/config.
+            ha_recorder_loaded:
+              prober: http
+              timeout: 15s
+              http:
+                preferred_ip_protocol: ip4
+                valid_status_codes: [200]
+                http_config:
+                  authorization:
+                    type: Bearer
+                    credentials_file: /etc/blackbox/homeassistant/token
+                fail_if_body_not_matches_regexp:
+                  - '"recorder"'
+            # 2) Datenbank lesbar: /api/history liest aus der Recorder-DB und
+            #    antwortet mit 500, wenn die Verbindung fehlt.
+            ha_recorder_db:
+              prober: http
+              timeout: 15s
+              http:
+                preferred_ip_protocol: ip4
+                valid_status_codes: [200]
+                http_config:
+                  authorization:
+                    type: Bearer
+                    credentials_file: /etc/blackbox/homeassistant/token
+                fail_if_body_not_matches_regexp:
+                  - '"entity_id":\s*"sun\.sun"'
+
+        # Long-Lived Access Token fuer die HA-Probes (SealedSecret
+        # gitops/config/monitoring/sealed-homeassistant-probe-token.yaml)
+        extraSecretMounts:
+          - name: homeassistant-probe-token
+            mountPath: /etc/blackbox/homeassistant
+            secretName: homeassistant-probe-token
+            readOnly: true
+            defaultMode: 0444
+
         resources:
           requests:
             cpu: 10m
@@ -87,6 +130,20 @@ spec:
               labels:
                 release: kube-prometheus-stack
                 service: windows-ad
+            - name: ha-recorder-loaded
+              url: https://homeassistant.reckeweg.io/api/config
+              module: ha_recorder_loaded
+              scrapeTimeout: 20s
+              labels:
+                release: kube-prometheus-stack
+                service: homeassistant
+            - name: ha-recorder-db
+              url: https://homeassistant.reckeweg.io/api/history/period?filter_entity_id=sun.sun&minimal_response&no_attributes
+              module: ha_recorder_db
+              scrapeTimeout: 20s
+              labels:
+                release: kube-prometheus-stack
+                service: homeassistant
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring

@@ -160,6 +160,32 @@ und dann `probe_success{target=~"windows-ad-.*"}` über `/api/v1/query`.
 
 ---
 
+### Home-Assistant-Recorder-Alerts (seit 2026-12-12)
+
+Anlass: Der HA-Recorder (Container auf der diskstation, Postgres auf Port 5442)
+war vom 30.11. bis 12.12.2026 unbemerkt tot. Ein Alt-Container
+`postgres-leer-20261105` mit `restart: always` hatte nach einem NAS-Neustart Port
+5442 belegt. Der Port war offen, nur der Login der Rolle `homeassistant` schlug
+fehl. Eine TCP-Probe auf Postgres haette das nicht erkannt, deshalb pruefen die
+Probes ueber die HA-API.
+
+| Probe (`target`) | Modul | Prueft |
+|---|---|---|
+| `ha-recorder-loaded` | `ha_recorder_loaded` | `/api/config` enthaelt `"recorder"` (fehlt, wenn das Recorder-Setup scheitert) |
+| `ha-recorder-db` | `ha_recorder_db` | `/api/history/period?filter_entity_id=sun.sun` liefert Daten (HTTP 500 ohne DB-Verbindung) |
+
+| Alert | Bedingung | Severity |
+|---|---|---|
+| `HomeAssistantRecorderDown` | eine Probe 10 min `0` | critical (Telegram + Mail) |
+| `HomeAssistantRecorderProbeMissing` | Probe-Metriken 15 min absent | warning |
+
+Token: HA-Long-Lived-Access-Token "blackbox-exporter (Recorder-Probe)" (Achims
+HA-Konto, 10 Jahre gueltig, in HA einzeln widerrufbar), SealedSecret
+`homeassistant-probe-token` (`gitops/config/monitoring/sealed-homeassistant-probe-token.yaml`),
+im blackbox-exporter unter `/etc/blackbox/homeassistant/token` gemountet.
+Laeuft das Token ab oder wird widerrufen, liefern beide Probes `0` (HTTP 401) und
+der Alert feuert.
+
 ## OS-Update-Tracking
 
 Bis 2026-12-07 waren `apt-daily.timer` / `apt-daily-upgrade.timer`
@@ -209,8 +235,8 @@ ansible-playbook -i inventory/hosts.ini playbooks/os-update-check.yml --tags rem
 Während `os-update-check.yml` (oben) nur **OS-Pakete** auf den Nodes zählt,
 prüft der **Upgrade Agent** (`scripts/upgrade-agent.py`) die Anwendungsebene:
 Helm-Chart-Versionen der ArgoCD-Apps und gepinnte Container-Image-Tags. Läuft
-als eigener Kubernetes CronJob im Namespace `monitoring`, **jeden Montag
-08:00 Uhr Europe/Berlin**.
+als eigener Kubernetes CronJob im Namespace `monitoring`, **jeden Samstag
+06:00 Uhr Europe/Berlin** (seit 12.12.2026; der Versions-Report `homelab-version-checker` kommt eine Stunde vorher per Mail). Telegram-Versand mit bis zu 4 Versuchen.
 
 **Vollständige Setup- und Betriebs-Doku:**
 [docs/upgrade-agent-setup.md](upgrade-agent-setup.md)

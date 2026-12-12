@@ -33,6 +33,7 @@ import subprocess
 import smtplib
 import logging
 import tempfile
+import time
 import shutil
 from dataclasses import dataclass
 from email.mime.text import MIMEText
@@ -674,16 +675,26 @@ def send_telegram(message: str) -> None:
     if DRY_RUN:
         log.info("[DRY RUN] Telegram: %s", message[:120])
         return
-    try:
-        resp = httpx.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
-            timeout=10
-        )
-        if resp.status_code != 200:
-            log.warning("Telegram error: %s", resp.text[:100])
-    except Exception as e:
-        log.warning("Telegram send failed: %s", e)
+    # Retries: the Telegram API occasionally resets connections (seen in the
+    # Alertmanager log 2026-12-11). A single attempt silently dropped the
+    # weekly notification; Alertmanager retries, so do we.
+    for attempt in range(1, 5):
+        try:
+            resp = httpx.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
+                timeout=10
+            )
+            if resp.status_code == 200:
+                log.info("Telegram sent (attempt %d)", attempt)
+                return
+            log.warning("Telegram error (attempt %d): %s", attempt, resp.text[:100])
+            if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                break  # bad request/token - retrying will not help
+        except Exception as e:
+            log.warning("Telegram send failed (attempt %d): %s", attempt, e)
+        time.sleep(5 * attempt)
+    log.error("Telegram notification NOT delivered: %s", message[:120])
 
 
 def send_email(subject: str, body: str) -> None:

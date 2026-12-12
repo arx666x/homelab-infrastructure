@@ -481,6 +481,31 @@ spec:
                       summary: "Windows-DC: LDAPS-Zertifikat laeuft in {{ $value | humanize }} Tagen ab"
                       description: "Das LDAPS-Zertifikat des DC (AD CS, SERI-Root-CA) laeuft bald ab. Erneuerung im Gast, siehe scripts/setup-ad-dc.ps1 Phase 3."
 
+              # Home Assistant Recorder (diskstation): 2026-11-30 bis 2026-12-12
+              # unbemerkt ausgefallen (Alt-Container auf Port 5442, Login der
+              # Rolle homeassistant schlug fehl). Probes: blackbox-exporter,
+              # target ha-recorder-loaded / ha-recorder-db.
+              - name: homeassistant
+                interval: 1m
+                rules:
+                  - alert: HomeAssistantRecorderDown
+                    expr: probe_success{target=~"ha-recorder-.*"} == 0
+                    for: 10m
+                    labels:
+                      severity: critical
+                    annotations:
+                      summary: "Home Assistant: Recorder-Probe {{ $labels.target }} schlaegt fehl"
+                      description: "Seit 10 Minuten schlaegt {{ $labels.target }} fehl - Recorder nicht geladen oder Recorder-DB (Postgres :5442 auf der diskstation) nicht lesbar. Energie-Dashboard und Verlauf zeichnen nichts auf. Pruefen: HA-Log nach 'recorder', auf der diskstation 'sudo docker ps -a' (laeuft Container postgres, belegt etwas anderes 5442?)."
+
+                  - alert: HomeAssistantRecorderProbeMissing
+                    expr: absent(probe_success{target="ha-recorder-loaded"}) or absent(probe_success{target="ha-recorder-db"})
+                    for: 15m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Home Assistant: Recorder-Probe-Metriken fehlen"
+                      description: "Mindestens eine HA-Recorder-Probe liefert seit 15 Minuten keine Daten - blackbox-exporter oder dessen ServiceMonitor pruefen, sonst bleibt ein Recorder-Ausfall unbemerkt."
+
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring

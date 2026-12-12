@@ -46,7 +46,7 @@ metadata:
   labels:
     app: upgrade-agent
 spec:
-  schedule: "0 6 * * 1"   # 06:00 UTC = 08:00 Europe/Berlin
+  schedule: "0 6 * * 6"   # Samstag 06:00 Europe/Berlin (timeZone unten)
   timeZone: "Europe/Berlin"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3

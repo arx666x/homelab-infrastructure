@@ -6,5 +6,6 @@ resources:
   - sealed-grafana-admin-secret.yaml
   - sealed-grafana-oidc-secret.yaml
   - sealed-upgrade-agent-credentials.yaml
+  - sealed-homeassistant-probe-token.yaml
   - homelab-version-checker-v2.yaml
   - upgrade-agent.yaml

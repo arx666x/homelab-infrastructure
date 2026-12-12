@@ -42,7 +42,7 @@ git push origin main
 
 ## Wie es funktioniert
 
-1. **Jeden Montag 08:00 Uhr** (Europe/Berlin) startet der CronJob
+1. **Jeden Samstag 06:00 Uhr** (Europe/Berlin, seit 12.12.2026; vorher Montag) startet der CronJob
 2. Init-Container klont das Repository (braucht deshalb den `gitea-token`) und holt `helm`
 3. Der Agent prüft **7 Helm Charts** und **4 Container Images** auf neuere Versionen
 4. Für jeden Fund: GitHub Release Notes holen + Runbook lesen + Claude Opus fragen
