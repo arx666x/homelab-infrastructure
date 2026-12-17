@@ -67,7 +67,7 @@ Longhorn-StorageClass an (LUKS, `encrypted: "true"`). Das geht nur bei der Neuan
    ```bash
    git add gitops/config/paperless gitops/apps/paperless.yaml
    git commit -m "feat(paperless): sealed secret"
-   git push origin main && git push github main
+   git push origin main          # origin hat zwei Push-URLs: Gitea + GitHub
    ```
 
 4. **Prüfen:**
