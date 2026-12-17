@@ -37,6 +37,14 @@ https_allowed_sni:
 # Port 25 bleibt ungedrosselt (fremde Mailserver).
 conn_rate_limit: 60
 
+# --- Automatische Updates (unattended-upgrades) ----------------------------
+# Taeglicher Lauf um diese Uhrzeit (Europe/Berlin). Mit vps_auto_reboot=true
+# startet der VPS direkt danach neu, wenn ein Paket das verlangt (Kernel,
+# libc, ...): ~1 min Ausfall fuer Mail/Vault/Cloud extern, fremde Mailserver
+# stellen spaeter zu. Ohne Reboot bleiben Kernel-Updates inaktiv.
+vps_auto_update_time: "04:00"
+vps_auto_reboot: true
+
 # --- Optional: Geo-Filter --------------------------------------------------
 # Leer = aus. Beispiel: ["de", "at", "ch"] (ISO-Codes, Listen von ipdeny.com,
 # woechentlich per systemd-Timer aktualisiert). Wirkt NUR auf:

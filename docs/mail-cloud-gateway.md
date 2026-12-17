@@ -619,9 +619,16 @@ RocksDB-Snapshots aus Longhorn sind absturzkonsistent. Vor Stalwart-Upgrades zus
 
 ### 6.2 Monitoring (offen)
 
-Empfehlung: Blackbox-Exporter-Probes (existiert im Cluster) für `https://vault.reckeweg.io/alive`,
-`https://cloud.reckeweg.io`, `tcp mail.reckeweg.io:993/25` **gegen die VPS-IP** und ein Alert auf
-fehlenden WireGuard-Handshake. Noch nicht umgesetzt.
+Der VPS ist (noch) kein Prometheus-Ziel: Prometheus erreicht 10.200.0.1 nicht, der Tunnel endet in den
+beiden Pods. Optionen (Stand 2026-12-17, Empfehlung: 1 + 2 + 3):
+
+| # | Option | Deckt ab | Aufwand |
+|---|---|---|---|
+| 1 | **Blackbox-Probes** aus dem Cluster (Exporter existiert) gegen die VPS-IP: `https://vault.reckeweg.io/alive`, `https://cloud.reckeweg.io`, TLS auf 993/465, TCP 25/587; dazu Zertifikats-Restlaufzeit | VPS weg, Tunnel weg, HAProxy/SNI kaputt, Backend kaputt, Zertifikat läuft ab – Ende-zu-Ende, wie ein Nutzer | klein (nur GitOps) |
+| 2 | **node_exporter auf dem VPS**, nur an `10.200.0.1:9100`, nftables erlaubt nur 10.200.0.3; edge-gateway-HAProxy bekommt ein internes Frontend → Service → Scrape. Textfile-Collector mit `os-update-check.sh` und `wg show latest-handshakes` | CPU/RAM/Disk, Reboot-Bedarf und Auto-Update-Status (bestehende Alerts `OSRebootRequired`, `OSAutoUpgradeStale/-Failed` greifen dann auch hier), Handshake-Alter je Peer | mittel (Playbook + edge-gateway + Scrape-Config) |
+| 3 | **Dead-Man's-Switch**: Alertmanager-`Watchdog` alle paar Minuten an einen externen Heartbeat-Dienst (z. B. healthchecks.io), der bei Ausbleiben per Mail/Telegram meldet | Heim-Internet, Cluster oder Alertmanager komplett weg – dann kann 1/2 nichts mehr melden | klein, externer Dienst |
+| 4 | Externer Uptime-Check (Uptime Kuma auf dem VPS oder SaaS wie UptimeRobot) | Erreichbarkeit aus echtem Internet statt Hairpin über die FritzBox | klein; Kuma auf dem VPS überwacht sich aber selbst nicht |
+| 5 | Hetzner-Console-Graphen | CPU/Disk/Netz-Verlauf | vorhanden, ohne Benachrichtigung |
 
 ### 6.3 Geo-Filter einschalten (optional)
 
@@ -631,9 +638,20 @@ setzen und das Playbook erneut laufen lassen. Wirkt nur auf `vault.reckeweg.io` 
 
 ### 6.4 Upgrades
 
-`docs/upgrades/stalwart.md`, `docs/upgrades/opencloud.md`, `docs/upgrades/vaultwarden.md`. Der VPS
-aktualisiert sich per `unattended-upgrades` (ohne automatischen Reboot – Kernel-Updates: gelegentlich
-`ssh <vps> reboot`).
+`docs/upgrades/stalwart.md`, `docs/upgrades/opencloud.md`, `docs/upgrades/vaultwarden.md`.
+
+**VPS-Betriebssystem** (seit 2026-12-17, `mail-gateway.yml`, Variablen in `group_vars/mail_gateway.yml`):
+`unattended-upgrades` täglich um **04:00 Europe/Berlin** (Timer-Drop-in, `Persistent=false`), Quellen
+`trixie-security`, `trixie`, `trixie-updates` – wie auf den Nodes (`docs/os-auto-updates.md`), aber
+**ohne Blacklist** (Kernel kommt mit) und mit `vps_auto_reboot: true`: verlangt ein Paket einen Neustart
+(`/var/run/reboot-required`), startet der VPS direkt nach dem Lauf neu (~1 min Ausfall extern; fremde
+Mailserver stellen erneut zu). Grund: der VPS ist zustandslos und (noch) kein Prometheus-Ziel – ohne
+Auto-Reboot blieben Kernel-Updates unbemerkt inaktiv (Stand 2026-12-17: Kernel 6.12.122 installiert,
+6.12.118 aktiv, `reboot-required` seit Wochen). `vps_auto_reboot: false` = altes Verhalten.
+
+```bash
+ssh -i ~/.ssh/hetzner_mail_gw root@167.235.146.134 'systemctl list-timers apt-daily-upgrade.timer; tail -5 /var/log/unattended-upgrades/unattended-upgrades.log; ls /var/run/reboot-required 2>/dev/null'
+```
 
 ### 6.5 Troubleshooting
 
