@@ -150,6 +150,11 @@ spec:
             httpGet:
               path: /
               port: http
+              # Django lehnt die Pod-IP als Host ab (ALLOWED_HOSTS) -> wie der
+              # HEALTHCHECK im Image gegen "localhost" pruefen.
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 10
             # Erster Start: DB-Migrationen + Superuser - grosszuegig
             failureThreshold: 60
@@ -157,6 +162,11 @@ spec:
             httpGet:
               path: /
               port: http
+              # Django lehnt die Pod-IP als Host ab (ALLOWED_HOSTS) -> wie der
+              # HEALTHCHECK im Image gegen "localhost" pruefen.
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 5
@@ -164,6 +174,11 @@ spec:
             httpGet:
               path: /
               port: http
+              # Django lehnt die Pod-IP als Host ab (ALLOWED_HOSTS) -> wie der
+              # HEALTHCHECK im Image gegen "localhost" pruefen.
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 15
             timeoutSeconds: 10
           resources:
