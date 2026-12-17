@@ -1,0 +1,66 @@
+# =============================================================================
+# paperless-ngx - nicht-geheime Konfiguration (v3.x-Variablennamen!)
+# Doku: docs/paperless-deployment.md
+#
+# Von Deployment UND den Backup-Jobs per envFrom geladen, damit der
+# document_exporter exakt dieselbe Konfiguration sieht wie der Server.
+# Geheime Werte (DB-Passwort, SECRET_KEY, Admin) kommen aus paperless-secret.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: paperless-env
+  namespace: paperless
+data:
+  PAPERLESS_URL: "https://paperless.reckeweg.io"
+  PAPERLESS_TIME_ZONE: "Europe/Berlin"
+
+  # --- Datenbank / Broker ---
+  # Seit 3.0 muss die Engine explizit gesetzt werden (Default: sqlite).
+  PAPERLESS_DBENGINE: "postgresql"
+  PAPERLESS_DBHOST: "paperless-postgresql"
+  PAPERLESS_DBNAME: "paperless"
+  PAPERLESS_DBUSER: "paperless"
+  PAPERLESS_REDIS: "redis://paperless-redis:6379"
+
+  # --- OCR ---
+  # ScanSnap Home liefert bereits durchsuchbare PDFs: "auto" ueberspringt
+  # OCR, wenn genug Text da ist, und OCRt nur reine Bild-PDFs / Fotos.
+  PAPERLESS_OCR_LANGUAGE: "deu+eng"
+  PAPERLESS_OCR_MODE: "auto"
+  # 3.x: Archiv-PDF/A nur fuer Bild-Dokumente, nicht fuer Dokumente mit Text
+  # (ersetzt das fruehere OCR_MODE=skip_noarchive).
+  PAPERLESS_ARCHIVE_FILE_GENERATION: "auto"
+
+  # --- Datumserkennung ---
+  PAPERLESS_DATE_ORDER: "DMY"
+  # Datum zuerst im Dateinamen suchen (2026.05.17 - Vendor - Titel.pdf,
+  # ScanSnap 2026-05-17_xxx.pdf). Braucht Trennzeichen; "20260517" ohne
+  # Trennzeichen wird NICHT erkannt.
+  PAPERLESS_FILENAME_DATE_ORDER: "YMD"
+
+  # --- Ablage auf der Platte ---
+  # Lesbare Struktur, damit Originale im Notfall auch ohne paperless
+  # (direkt aus dem Export / Longhorn-Backup) auffindbar sind.
+  PAPERLESS_FILENAME_FORMAT: "{{ created_year }}/{{ correspondent }}/{{ created }} {{ title }}"
+  PAPERLESS_FILENAME_FORMAT_REMOVE_NONE: "true"
+
+  # --- Last ---
+  # 2 Worker x 2 Threads: passt auf die amd64-Nodes und laesst beim
+  # Massenimport noch Luft fuer den Rest des Clusters.
+  PAPERLESS_TASK_WORKERS: "2"
+  PAPERLESS_THREADS_PER_WORKER: "2"
+  PAPERLESS_WEBSERVER_WORKERS: "2"
+  PAPERLESS_WORKER_TIMEOUT: "3600"
+
+  # Abholen des Beleg-Postfachs (Mail-Konto + Regel werden in der UI angelegt,
+  # siehe Doku). Alle 10 Minuten.
+  PAPERLESS_EMAIL_TASK_CRON: "*/10 * * * *"
+
+  # Hinter Traefik (TLS-Terminierung)
+  PAPERLESS_PROXY_SSL_HEADER: '["HTTP_X_FORWARDED_PROTO", "https"]'
+  PAPERLESS_COOKIE_SECURE: "true"
+  PAPERLESS_ACCOUNT_ALLOW_SIGNUPS: "false"
+
+  USERMAP_UID: "1000"
+  USERMAP_GID: "1000"

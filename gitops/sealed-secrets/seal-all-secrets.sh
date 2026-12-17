@@ -16,6 +16,8 @@
 #   ./gitops/sealed-secrets/seal-all-secrets.sh mail         # nur Stalwart-WireGuard-Key
 #   ./gitops/sealed-secrets/seal-all-secrets.sh edge         # nur Edge-Gateway-WireGuard-Key
 #   ./gitops/sealed-secrets/seal-all-secrets.sh opencloud    # nur OpenCloud
+#   ./gitops/sealed-secrets/seal-all-secrets.sh paperless    # nur paperless-ngx
+#   ./gitops/sealed-secrets/seal-all-secrets.sh paperless-offsite  # restic -> Storage Box
 #
 # Was dieses Script tut:
 #   1. Bestehende Secrets aus dem Cluster exportieren und versiegeln
@@ -314,6 +316,77 @@ seal_opencloud() {
   fi
 }
 
+# paperless-ngx (docs/paperless-deployment.md)
+seal_paperless() {
+  local out="gitops/config/paperless"
+
+  if kubectl get secret paperless-secret -n paperless &>/dev/null; then
+    seal_from_cluster "paperless-secret" "paperless" "$out/sealed-paperless-secret.yaml"
+  else
+    info "paperless-secret nicht im Cluster – DB-Passwort + SECRET_KEY werden generiert,"
+    info "Admin-Konto bitte eingeben (wird nur beim ersten Start angelegt):"
+    local admin_user admin_pw admin_pw2
+    read -rp "  paperless / Admin-Benutzername: " admin_user
+    while true; do
+      read -rsp "  paperless / Admin-Passwort: " admin_pw; echo ""
+      read -rsp "  paperless / Admin-Passwort (wiederholen): " admin_pw2; echo ""
+      [[ "$admin_pw" == "$admin_pw2" ]] && break
+      echo "  Eingaben stimmen nicht ueberein - bitte erneut."
+    done
+    unset admin_pw2
+    kubectl create secret generic "paperless-secret" \
+      --namespace="paperless" \
+      --from-literal="POSTGRES_PASSWORD=$(openssl rand -hex 32)" \
+      --from-literal="PAPERLESS_SECRET_KEY=$(openssl rand -hex 50)" \
+      --from-literal="PAPERLESS_ADMIN_USER=${admin_user}" \
+      --from-literal="PAPERLESS_ADMIN_PASSWORD=${admin_pw}" \
+      --dry-run=client -o json \
+      | kubeseal --cert "$CERT" --format yaml \
+      > "$REPO_ROOT/$out/sealed-paperless-secret.yaml"
+    unset admin_pw
+    success "$out/sealed-paperless-secret.yaml"
+  fi
+}
+
+# Offsite-Backup paperless -> Hetzner Storage Box (restic ueber SFTP, Port 23).
+# Erzeugt SSH-Schluessel + restic-Passwort, zeigt beides EINMAL an.
+seal_paperless_offsite() {
+  local out="gitops/config/paperless"
+
+  if kubectl get secret paperless-offsite-secret -n paperless &>/dev/null; then
+    seal_from_cluster "paperless-offsite-secret" "paperless" "$out/sealed-offsite-secret.yaml"
+    return
+  fi
+
+  local sb_user sb_host tmp restic_pw
+  read -rp "  Storage-Box-Benutzer (z.B. u123456 bzw. Sub-Account u123456-sub1): " sb_user
+  read -rp "  Storage-Box-Host (z.B. u123456.your-storagebox.de): " sb_host
+  tmp="$(mktemp -d)"
+  ssh-keygen -q -t ed25519 -N "" -C "paperless-offsite@k3s" -f "$tmp/id_ed25519"
+  ssh-keyscan -p 23 -t ed25519 "$sb_host" 2>/dev/null > "$tmp/known_hosts"
+  [[ -s "$tmp/known_hosts" ]] || { rm -rf "$tmp"; error "ssh-keyscan auf $sb_host:23 lieferte nichts"; }
+  restic_pw="$(openssl rand -base64 36 | tr -d '\n')"
+
+  kubectl create secret generic "paperless-offsite-secret" \
+    --namespace="paperless" \
+    --from-literal="RESTIC_REPOSITORY=sftp:${sb_user}@${sb_host}:paperless-restic" \
+    --from-literal="RESTIC_PASSWORD=${restic_pw}" \
+    --from-file="id_ed25519=$tmp/id_ed25519" \
+    --from-file="known_hosts=$tmp/known_hosts" \
+    --dry-run=client -o json \
+    | kubeseal --cert "$CERT" --format yaml \
+    > "$REPO_ROOT/$out/sealed-offsite-secret.yaml"
+  success "$out/sealed-offsite-secret.yaml"
+
+  warn "1) Oeffentlichen Schluessel in der Storage Box hinterlegen (Port 23, RFC4716 o. OpenSSH):"
+  echo "    $(cat "$tmp/id_ed25519.pub")"
+  warn "2) restic-Passwort JETZT in Vaultwarden UND auf Papier ablegen (ohne = Backup wertlos):"
+  echo "    ${restic_pw}"
+  rm -rf "$tmp"
+  unset restic_pw
+  warn "3) In $out/kustomization.yaml die Zeile 'sealed-offsite-secret.yaml' aktivieren."
+}
+
 # Cert prüfen
 [ -f "$CERT" ] || error "pub-cert.pem nicht gefunden unter $CERT"
 
@@ -330,6 +403,12 @@ case "${1:-}" in
   opencloud)
     echo "── OpenCloud (einzeln) ────────────────────────────────"
     seal_opencloud; exit 0 ;;
+  paperless)
+    echo "── paperless-ngx (einzeln) ────────────────────────────"
+    seal_paperless; exit 0 ;;
+  paperless-offsite)
+    echo "── paperless-ngx Offsite-Backup (einzeln) ─────────────"
+    seal_paperless_offsite; exit 0 ;;
 esac
 
 echo ""
@@ -769,6 +848,18 @@ echo "── Mail / Edge-Gateway / OpenCloud ───────────�
 seal_mail
 seal_edge
 seal_opencloud
+
+# =============================================================================
+# 10. PAPERLESS-NGX (docs/paperless-deployment.md)
+# =============================================================================
+echo ""
+echo "── paperless-ngx ──────────────────────────────────────"
+seal_paperless
+# Offsite-Secret nur, wenn bereits im Cluster (Neuanlage interaktiv per
+# "seal-all-secrets.sh paperless-offsite").
+if kubectl get secret paperless-offsite-secret -n paperless &>/dev/null; then
+  seal_paperless_offsite
+fi
 
 # =============================================================================
 # Zusammenfassung
