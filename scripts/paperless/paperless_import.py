@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""
+Altbestand (entsperrter Cryptomator-Tresor) nach paperless-ngx migrieren.
+
+Statt die Dateien blind ins Consume-Verzeichnis zu kopieren, wertet das Skript
+Ordner und Dateinamen aus und uebergibt Datum, Korrespondent, Titel und Tags
+direkt beim Upload ueber die API. Ablauf in drei Schritten:
+
+  1. plan    Ordner einlesen -> CSV (Semikolon, fuer Numbers/Excel) mit dem,
+             was das Skript erkannt hat. CSV pruefen, bei Bedarf korrigieren
+             (Spalte "aktion" auf "skip" setzen, Datum/Titel nachtragen ...).
+  2. upload  CSV abarbeiten, in Etappen (--only / --limit). Wiederanlauffaehig:
+             bereits hochgeladene Dateien stehen in der State-Datei.
+  3. status  Ergebnis der paperless-Tasks einsammeln: Erfolge, Duplikate,
+             Fehler, und Dokumente, deren erkanntes Jahr nicht zum Ordner passt.
+
+Laufender Betrieb:
+  inbox      Scan-Eingang (~/SnapScan) hochladen, gleiche Dateinamen-Erkennung,
+             per launchd (install-scansnap-agent.sh) bei jeder Aenderung.
+
+Erkannte Dateinamen (in dieser Reihenfolge):
+  2026.05.17 - Vendor - Titel.pdf    Datum + Korrespondent + Titel  (manuell)
+  2026.05.17 - Titel.pdf             Datum + Titel
+  20260517_123456.pdf                ScanSnap-Standard (Datum, kein Titel)
+  ... 17.05.2026 ... / ... 2026-05-17 ...   volles Datum irgendwo im Namen
+  Brutto-Netto-Abrechnung 2026 05 Mai.pdf   Jahr + Monat -> 1. des Monats
+  nur Jahresordner (.../2026/...)    kein Datum gesetzt, paperless liest es aus
+                                     dem Inhalt; "status" prueft das Jahr nach
+
+Tags: jeder Ordnername unterhalb der Quelle, ausser reinen Zahlen (Jahr/Monat),
+plus ein Markierungs-Tag (Default "Altbestand") fuer die spaetere Durchsicht.
+
+API-Token: in paperless unter "Mein Profil" erzeugen, dann einmalig
+  security add-generic-password -s paperless-api -a "$USER" -w
+(oder PAPERLESS_TOKEN setzen). Nur Python-Standardbibliothek.
+
+Beispiele:
+  ./paperless_import.py plan /Volumes/NB9rCeOrPE_T --out ~/paperless-plan.csv
+  ./paperless_import.py upload ~/paperless-plan.csv --src /Volumes/NB9rCeOrPE_T \\
+      --only "Abrechnungen/" --limit 50
+  ./paperless_import.py status ~/paperless-plan.csv
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import csv
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+DEFAULT_URL = os.environ.get("PAPERLESS_URL", "https://paperless.reckeweg.io")
+
+# Ohne Tika/Gotenberg verarbeitbar. Alles andere landet als "skip" im Plan.
+SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".webp", ".txt"}
+JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "icon\r"}
+
+MONTHS = {
+    "jan": 1, "januar": 1, "january": 1, "jänner": 1,
+    "feb": 2, "februar": 2, "february": 2,
+    "mär": 3, "mrz": 3, "maerz": 3, "märz": 3, "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "mai": 5, "may": 5,
+    "jun": 6, "juni": 6, "june": 6,
+    "jul": 7, "juli": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "okt": 10, "oktober": 10, "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dez": 12, "dezember": 12, "dec": 12, "december": 12,
+}
+MONTH_RE = "|".join(sorted((re.escape(m) for m in MONTHS), key=len, reverse=True))
+
+SEP = r"[.\-_ ]"
+RE_MANUAL3 = re.compile(rf"^(\d{{4}}){SEP}(\d{{1,2}}){SEP}(\d{{1,2}})\s+-\s+(.+?)\s+-\s+(.+)$")
+RE_MANUAL2 = re.compile(rf"^(\d{{4}}){SEP}(\d{{1,2}}){SEP}(\d{{1,2}})\s+-\s+(.+)$")
+RE_COMPACT = re.compile(r"^((?:19|20)\d{2})(\d{2})(\d{2})(?:\d{6})?(?:[_\- ]+(.*))?$")
+RE_YMD = re.compile(rf"(?<!\d)((?:19|20)\d{{2}}){SEP}(\d{{1,2}}){SEP}(\d{{1,2}})(?!\d)")
+RE_DMY = re.compile(r"(?<!\d)(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})(?!\d)")
+RE_YM = re.compile(rf"(?<!\d)((?:19|20)\d{{2}}){SEP}(0?[1-9]|1[0-2])(?!\d)(?:{SEP}*(?:{MONTH_RE})\b)?", re.I)
+RE_MY_NAME = re.compile(rf"\b({MONTH_RE})\.?{SEP}*((?:19|20)\d{{2}})(?!\d)", re.I)
+RE_YM_NAME = re.compile(rf"(?<!\d)((?:19|20)\d{{2}}){SEP}*({MONTH_RE})\b", re.I)
+RE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+
+CSV_FIELDS = ["aktion", "grund", "pfad", "datum", "datum_quelle", "jahr_hinweis",
+              "korrespondent", "titel", "tags"]
+
+
+# --------------------------------------------------------------------------
+# Parsing
+# --------------------------------------------------------------------------
+def _date(y, m, d) -> dt.date | None:
+    try:
+        date = dt.date(int(y), int(m), int(d))
+    except ValueError:
+        return None
+    return date if 1950 <= date.year <= dt.date.today().year + 1 else None
+
+
+def _clean(text: str) -> str:
+    text = re.sub(r"\s+", " ", text.replace("_", " "))
+    return text.strip(" -.,")
+
+
+def parse_name(stem: str) -> dict:
+    """Datum, Korrespondent und Titel aus einem Dateinamen (ohne Endung)."""
+    s = stem.strip()
+
+    if m := RE_MANUAL3.match(s):
+        if d := _date(*m.group(1, 2, 3)):
+            return dict(datum=d, quelle="name:datum-vendor-titel",
+                        korrespondent=_clean(m.group(4)), titel=_clean(m.group(5)))
+    if m := RE_MANUAL2.match(s):
+        if d := _date(*m.group(1, 2, 3)):
+            return dict(datum=d, quelle="name:datum-titel", korrespondent="",
+                        titel=_clean(m.group(4)))
+    if m := RE_COMPACT.match(s):
+        if d := _date(*m.group(1, 2, 3)):
+            rest = _clean(m.group(4) or "")
+            return dict(datum=d, quelle="name:scansnap", korrespondent="",
+                        titel="" if rest.isdigit() else rest)
+
+    for rx, order, src in ((RE_YMD, (1, 2, 3), "name:ymd"), (RE_DMY, (3, 2, 1), "name:dmy")):
+        if m := rx.search(s):
+            if d := _date(*(m.group(i) for i in order)):
+                return dict(datum=d, quelle=src, korrespondent="",
+                            titel=_clean(s[:m.start()] + " " + s[m.end():]) or s)
+
+    # Nur Jahr + Monat -> 1. des Monats; Titel behaelt den Monat (lesbar).
+    for rx, kind in ((RE_YM_NAME, "yname"), (RE_MY_NAME, "namey"), (RE_YM, "ym")):
+        if m := rx.search(s):
+            if kind == "yname":
+                y, mo = m.group(1), MONTHS[m.group(2).lower()]
+            elif kind == "namey":
+                y, mo = m.group(2), MONTHS[m.group(1).lower()]
+            else:
+                y, mo = m.group(1), m.group(2)
+            if d := _date(y, mo, 1):
+                return dict(datum=d, quelle="name:monat", korrespondent="", titel=_clean(s))
+
+    return dict(datum=None, quelle="", korrespondent="", titel=_clean(s))
+
+
+def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
+    rel = path.relative_to(src)
+    folders = list(rel.parts[:-1])
+    row = dict.fromkeys(CSV_FIELDS, "")
+    row["pfad"] = str(rel)
+
+    ext = path.suffix.lower()
+    if ext not in SUPPORTED:
+        row.update(aktion="skip", grund=f"Dateityp {ext or '(ohne)'}")
+        return row
+    if path.stat().st_size == 0:
+        row.update(aktion="skip", grund="leere Datei")
+        return row
+
+    info = parse_name(path.stem)
+    year_hint = next((f for f in reversed(folders) if re.fullmatch(r"(19|20)\d{2}", f)), "")
+    if not year_hint and (m := RE_YEAR.search(path.stem)):
+        year_hint = m.group(1)
+
+    tags = [f for f in folders if not re.fullmatch(r"\d+", f.strip())]
+    if import_tag:
+        tags.append(import_tag)
+
+    row.update(
+        aktion="upload",
+        datum=info["datum"].isoformat() if info["datum"] else "",
+        datum_quelle=info["quelle"] or ("ordner:jahr" if year_hint else "inhalt"),
+        jahr_hinweis=year_hint,
+        korrespondent=info["korrespondent"],
+        titel=info["titel"],
+        tags=" | ".join(tags),
+    )
+    # Datum aus dem Namen widerspricht dem Jahresordner -> zur Durchsicht markieren
+    if info["datum"] and year_hint and str(info["datum"].year) != year_hint:
+        row["grund"] = f"Jahr im Namen {info['datum'].year} != Ordner {year_hint}"
+    return row
+
+
+def cmd_plan(args) -> None:
+    src = Path(args.src).expanduser().resolve()
+    if not src.is_dir():
+        sys.exit(f"Quelle {src} ist kein Verzeichnis (Tresor entsperrt?)")
+    rows = []
+    for root, dirs, files in os.walk(src):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.startswith(("._", "~$")) or name.lower() in JUNK_NAMES or name.startswith("."):
+                continue
+            rows.append(plan_entry(src, Path(root) / name, args.import_tag))
+
+    out = Path(args.out).expanduser()
+    with out.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, delimiter=";")
+        w.writeheader()
+        w.writerows(rows)
+
+    up = [r for r in rows if r["aktion"] == "upload"]
+    print(f"{len(rows)} Dateien, davon {len(up)} zum Upload -> {out}\n")
+    print("Uebersprungen:")
+    for k, v in collections.Counter(r["grund"] for r in rows if r["aktion"] == "skip").most_common():
+        print(f"  {v:6d}  {k}")
+    print("\nDatumsquelle:")
+    for k, v in collections.Counter(r["datum_quelle"] for r in up).most_common():
+        print(f"  {v:6d}  {k}")
+    print(f"\n  {sum(1 for r in up if r['grund'])} mit Jahres-Widerspruch (Spalte 'grund')")
+    corr = collections.Counter(r["korrespondent"] for r in up if r["korrespondent"])
+    print(f"\nKorrespondenten: {len(corr)} verschiedene, haeufigste:")
+    for k, v in corr.most_common(15):
+        print(f"  {v:6d}  {k}")
+    tags = collections.Counter(t for r in up for t in r["tags"].split(" | ") if t)
+    print(f"\nTags: {len(tags)} verschiedene, haeufigste:")
+    for k, v in tags.most_common(20):
+        print(f"  {v:6d}  {k}")
+    print("\nTipp: Korrespondenten-Schreibweisen in der CSV vereinheitlichen, bevor hochgeladen wird.")
+
+
+# --------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------
+def get_token() -> str:
+    if tok := os.environ.get("PAPERLESS_TOKEN"):
+        return tok
+    try:
+        return subprocess.run(
+            ["security", "find-generic-password", "-s", "paperless-api", "-w"],
+            check=True, capture_output=True, text=True).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        sys.exit("Kein API-Token: PAPERLESS_TOKEN setzen oder\n"
+                 '  security add-generic-password -s paperless-api -a "$USER" -w')
+
+
+class Api:
+    def __init__(self, url: str, token: str):
+        self.url = url.rstrip("/")
+        self.headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
+        self.cache: dict[tuple[str, str], int] = {}
+
+    def request(self, method: str, path: str, body: bytes | None = None,
+                content_type: str | None = None, retries: int = 4):
+        url = path if path.startswith("http") else f"{self.url}{path}"
+        headers = dict(self.headers)
+        if content_type:
+            headers["Content-Type"] = content_type
+        for attempt in range(retries):
+            req = urllib.request.Request(url, data=body, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    raw = resp.read()
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode(errors="replace")[:500]
+                if e.code < 500 or attempt == retries - 1:
+                    raise RuntimeError(f"{method} {path}: HTTP {e.code} {detail}") from None
+            except urllib.error.URLError as e:
+                if attempt == retries - 1:
+                    raise RuntimeError(f"{method} {path}: {e.reason} (VPN/WLAN?)") from None
+            time.sleep(2 ** attempt * 3)
+
+    def get(self, path: str, **params):
+        q = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return self.request("GET", path + q)
+
+    def ensure(self, kind: str, name: str) -> int:
+        """ID von Korrespondent/Tag holen, bei Bedarf anlegen."""
+        key = (kind, name.casefold())
+        if key in self.cache:
+            return self.cache[key]
+        res = self.get(f"/api/{kind}/", name__iexact=name)
+        items = res["results"] if isinstance(res, dict) else res
+        if items:
+            oid = items[0]["id"]
+        else:
+            oid = self.request("POST", f"/api/{kind}/", json.dumps({"name": name}).encode(),
+                               "application/json")["id"]
+            print(f"    + {kind[:-1]} angelegt: {name}")
+        self.cache[key] = oid
+        return oid
+
+    def open_tasks(self) -> int:
+        res = self.get("/api/tasks/", is_complete="false", page_size=1)
+        return res.get("count", 0) if isinstance(res, dict) else len(res)
+
+    def upload(self, path: Path, fields: list[tuple[str, str]]) -> str:
+        boundary = uuid.uuid4().hex
+        parts = []
+        for k, v in fields:
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        fname = path.name.replace('"', "'")
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{fname}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        res = self.request("POST", "/api/documents/post_document/", b"".join(parts),
+                           f"multipart/form-data; boundary={boundary}")
+        # 3.x: {"result":"OK","task_id":...}; aeltere Versionen: nackte UUID
+        return res.get("task_id", "") if isinstance(res, dict) else str(res)
+
+
+def state_path(plan: Path, given: str | None) -> Path:
+    return Path(given).expanduser() if given else plan.with_suffix(".state.jsonl")
+
+
+def load_state(path: Path) -> dict[str, dict]:
+    state = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                rec = json.loads(line)
+                state[rec["pfad"]] = rec
+    return state
+
+
+def cmd_upload(args) -> None:
+    plan = Path(args.plan).expanduser()
+    src = Path(args.src).expanduser().resolve()
+    st_path = state_path(plan, args.state)
+    done = load_state(st_path)
+    with plan.open(encoding="utf-8-sig") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter=";") if r["aktion"].strip().lower() == "upload"]
+    todo = [r for r in rows if r["pfad"] not in done and (not args.only or r["pfad"].startswith(args.only))]
+    if args.limit:
+        todo = todo[: args.limit]
+    print(f"{len(rows)} im Plan, {len(done)} bereits hochgeladen, {len(todo)} in diesem Lauf.")
+    if args.dry_run:
+        for r in todo[:30]:
+            print(f"  {r['datum'] or '----------'}  {r['korrespondent'][:20]:20}  {r['pfad']}")
+        return
+
+    api = Api(args.url, get_token())
+    with st_path.open("a", encoding="utf-8") as state:
+        for i, r in enumerate(todo, 1):
+            path = src / r["pfad"]
+            if not path.is_file():
+                print(f"[{i}/{len(todo)}] FEHLT: {r['pfad']}")
+                continue
+            while (n := api.open_tasks()) >= args.max_queue:
+                print(f"    Warteschlange {n} >= {args.max_queue}, warte ...", end="\r")
+                time.sleep(10)
+            fields = []
+            if r["titel"].strip():
+                fields.append(("title", r["titel"].strip()))
+            if r["datum"].strip():
+                fields.append(("created", r["datum"].strip()))
+            if r["korrespondent"].strip():
+                fields.append(("correspondent", str(api.ensure("correspondents", r["korrespondent"].strip()))))
+            for tag in (t.strip() for t in r["tags"].split("|")):
+                if tag:
+                    fields.append(("tags", str(api.ensure("tags", tag))))
+            task = api.upload(path, fields)
+            state.write(json.dumps({
+                "pfad": r["pfad"], "task_id": task, "jahr_hinweis": r["jahr_hinweis"],
+                "datum": r["datum"], "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "zeit": dt.datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False) + "\n")
+            state.flush()
+            print(f"[{i}/{len(todo)}] {r['pfad']}")
+    print(f"\nFertig. Ergebnis pruefen mit: {Path(sys.argv[0]).name} status {plan}")
+
+
+def cmd_status(args) -> None:
+    plan = Path(args.plan).expanduser()
+    state = load_state(state_path(plan, args.state))
+    if not state:
+        sys.exit("Noch nichts hochgeladen.")
+    api = Api(args.url, get_token())
+    counts = collections.Counter()
+    problems, year_mismatch = [], []
+    for i, rec in enumerate(state.values(), 1):
+        res = api.get("/api/tasks/", task_id=rec["task_id"])
+        items = res["results"] if isinstance(res, dict) else res
+        if not items:
+            counts["unbekannt"] += 1
+            continue
+        t = items[0]
+        status = t.get("status", "?")
+        counts[status] += 1
+        if status == "FAILURE":
+            problems.append((rec["pfad"], (t.get("result") or "")[:160]))
+        elif status == "SUCCESS" and rec.get("jahr_hinweis") and not rec.get("datum") and t.get("related_document"):
+            doc = api.get(f"/api/documents/{t['related_document']}/")
+            created = str(doc.get("created", ""))[:4]
+            if created and created != rec["jahr_hinweis"]:
+                year_mismatch.append((rec["pfad"], doc["id"], doc.get("created")))
+        if i % 200 == 0:
+            print(f"  ... {i}/{len(state)}", end="\r")
+    print("\nTask-Status:")
+    for k, v in counts.most_common():
+        print(f"  {v:6d}  {k}")
+    if problems:
+        print(f"\nFehlgeschlagen ({len(problems)}; 'duplicate' = schon vorhanden, unkritisch):")
+        for p, msg in problems:
+            print(f"  {p}\n      {msg}")
+    if year_mismatch:
+        print(f"\nDatum aus dem Inhalt passt nicht zum Jahresordner ({len(year_mismatch)}):")
+        for p, did, created in year_mismatch:
+            print(f"  {created}  {args.url.rstrip('/')}/documents/{did}/details  {p}")
+
+
+def cmd_inbox(args) -> None:
+    """Scan-Eingang (z.B. ~/SnapScan) abarbeiten - fuer launchd gedacht.
+
+    Nur Dateien direkt im Ordner; erfolgreich hochgeladene wandern nach
+    <inbox>/hochgeladen/, nicht unterstuetzte nach <inbox>/nicht-unterstuetzt/.
+    Ist paperless nicht erreichbar (unterwegs ohne VPN), bleibt alles liegen
+    und geht beim naechsten Lauf raus.
+    """
+    inbox = Path(args.inbox).expanduser()
+    done_dir, bad_dir = inbox / "hochgeladen", inbox / "nicht-unterstuetzt"
+    files = sorted(p for p in inbox.iterdir()
+                   if p.is_file() and not p.name.startswith((".", "~$")))
+    # Noch in Arbeit (ScanSnap schreibt gerade)? -> naechster Lauf
+    now = time.time()
+    files = [p for p in files if now - p.stat().st_mtime > args.settle]
+    if not files:
+        return
+    api = Api(args.url, get_token())
+    try:
+        api.get("/api/tags/", page_size=1)
+    except RuntimeError as e:
+        print(f"{dt.datetime.now():%F %T} paperless nicht erreichbar, spaeter erneut: {e}")
+        return
+    for path in files:
+        if path.suffix.lower() not in SUPPORTED:
+            bad_dir.mkdir(exist_ok=True)
+            path.rename(bad_dir / path.name)
+            print(f"{dt.datetime.now():%F %T} nicht unterstuetzt: {path.name}")
+            continue
+        info = parse_name(path.stem)
+        fields = []
+        if info["titel"]:
+            fields.append(("title", info["titel"]))
+        if info["datum"]:
+            fields.append(("created", info["datum"].isoformat()))
+        if info["korrespondent"]:
+            fields.append(("correspondent", str(api.ensure("correspondents", info["korrespondent"]))))
+        for tag in args.tag:
+            fields.append(("tags", str(api.ensure("tags", tag))))
+        try:
+            task = api.upload(path, fields)
+        except RuntimeError as e:
+            print(f"{dt.datetime.now():%F %T} FEHLER {path.name}: {e}")
+            continue
+        done_dir.mkdir(exist_ok=True)
+        target = done_dir / path.name
+        if target.exists():
+            target = done_dir / f"{path.stem} ({int(now)}){path.suffix}"
+        path.rename(target)
+        print(f"{dt.datetime.now():%F %T} hochgeladen: {path.name} (Task {task})")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--url", default=DEFAULT_URL)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("plan", help="Quelle einlesen, CSV erzeugen")
+    p.add_argument("src")
+    p.add_argument("--out", default="paperless-plan.csv")
+    p.add_argument("--import-tag", default="Altbestand", help="zusaetzlicher Tag ('' = keiner)")
+    p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("upload", help="CSV hochladen")
+    p.add_argument("plan")
+    p.add_argument("--src", required=True, help="dieselbe Quelle wie beim plan")
+    p.add_argument("--only", help="nur Pfade mit diesem Praefix, z.B. 'Abrechnungen/'")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--max-queue", type=int, default=8, help="max. offene paperless-Tasks")
+    p.add_argument("--state", help="State-Datei (Default: <plan>.state.jsonl)")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_upload)
+
+    p = sub.add_parser("status", help="Ergebnis der Uploads pruefen")
+    p.add_argument("plan")
+    p.add_argument("--state")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("inbox", help="Scan-Eingang hochladen (launchd)")
+    p.add_argument("inbox")
+    p.add_argument("--tag", action="append", default=[], help="Tag fuer alle Uploads (mehrfach)")
+    p.add_argument("--settle", type=int, default=20, help="Sekunden ohne Aenderung, bevor hochgeladen wird")
+    p.set_defaults(func=cmd_inbox)
+
+    args = ap.parse_args()
+    try:
+        args.func(args)
+    except RuntimeError as e:
+        sys.exit(f"FEHLER: {e}")
+    except KeyboardInterrupt:
+        sys.exit("\nAbgebrochen - erneut starten setzt fort.")
+
+
+if __name__ == "__main__":
+    main()

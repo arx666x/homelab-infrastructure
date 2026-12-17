@@ -1,0 +1,201 @@
+# =============================================================================
+# paperless-ngx - Server, Volumes, Service
+# URL: https://paperless.reckeweg.io (NUR intern: LAN / WireGuard)
+# Doku: docs/paperless-deployment.md
+#
+# Bewusst KEIN externer Zugang ueber den Hetzner-VPS: paperless verschluesselt
+# seit 3.0 nichts mehr selbst, vor dem Klartext-Archiv stuende nur ein
+# Django-Login. Einliefern von unterwegs geht per Mail (Beleg-Postfach in
+# Stalwart), Lesen/Suchen per WireGuard On-Demand.
+# =============================================================================
+---
+# Originale + Archiv-PDFs. Prune=false: ein versehentlich entfernter
+# Manifest-Eintrag darf das Volume nicht per ArgoCD-Prune loeschen.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: paperless-media
+  namespace: paperless
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 30Gi
+---
+# Suchindex, Klassifikator-Modell, Logs. Neu aufbaubar
+# (document_index reindex / document_create_classifier), trotzdem gesichert.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: paperless-data
+  namespace: paperless
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paperless
+  namespace: paperless
+  labels:
+    app: paperless
+spec:
+  replicas: 1
+  # Recreate: RWO-Volumes + 1 Replica (sonst Multi-Attach-Fehler beim Rollout)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: paperless
+  template:
+    metadata:
+      labels:
+        app: paperless
+    spec:
+      terminationGracePeriodSeconds: 60
+      # Das Image startet als root (s6-overlay) und wechselt selbst auf
+      # USERMAP_UID 1000; fsGroup sorgt fuer Schreibrechte auf den Volumes.
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          # OCR ist CPU-lastig - nicht auf die Pi-Worker.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+      initContainers:
+        - name: wait-for-db
+          image: docker.io/library/postgres:18-alpine
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until pg_isready -h paperless-postgresql -p 5432 -U paperless; do
+                echo "Warte auf paperless-postgresql ..."
+                sleep 3
+              done
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: paperless
+          # Gepinnt, KEIN :latest. Upgrades: docs/paperless-deployment.md
+          image: ghcr.io/paperless-ngx/paperless-ngx:3.6.2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: paperless-env
+          env:
+            - name: PAPERLESS_DBPASS
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret
+                  key: POSTGRES_PASSWORD
+            - name: PAPERLESS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret
+                  key: PAPERLESS_SECRET_KEY
+            # Legt den Superuser beim ersten Start an (spaeter wirkungslos).
+            - name: PAPERLESS_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret
+                  key: PAPERLESS_ADMIN_USER
+            - name: PAPERLESS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret
+                  key: PAPERLESS_ADMIN_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /usr/src/paperless/data
+            - name: media
+              mountPath: /usr/src/paperless/media
+            # Consume-Ordner wird nicht von aussen befuellt (Uploads laufen
+            # ueber die API bzw. das Mail-Postfach) -> emptyDir genuegt.
+            - name: consume
+              mountPath: /usr/src/paperless/consume
+            # Upload-Zwischenablage; beim Massenimport kann hier einiges
+            # liegen, daher nicht im Container-Overlay.
+            - name: scratch
+              mountPath: /tmp/paperless
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            # Erster Start: DB-Migrationen + Superuser - grosszuegig
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: paperless-data
+        - name: media
+          persistentVolumeClaim:
+            claimName: paperless-media
+        - name: consume
+          emptyDir: {}
+        - name: scratch
+          emptyDir:
+            sizeLimit: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless
+  namespace: paperless
+  labels:
+    app: paperless
+spec:
+  type: ClusterIP
+  selector:
+    app: paperless
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

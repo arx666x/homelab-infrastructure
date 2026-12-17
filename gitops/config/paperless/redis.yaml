@@ -1,0 +1,71 @@
+# =============================================================================
+# Valkey (Redis-kompatibel) als Celery-Broker fuer paperless-ngx
+# Bewusst ohne Persistenz: Verloren gehen bei einem Neustart nur noch nicht
+# abgearbeitete Tasks - die Upload-Skripte legen Dateien erst nach
+# erfolgreichem Upload beiseite, ein Neustart kostet also hoechstens ein
+# erneutes Hochladen (Duplikate lehnt paperless per Pruefsumme ab).
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paperless-redis
+  namespace: paperless
+  labels:
+    app: paperless-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: paperless-redis
+  template:
+    metadata:
+      labels:
+        app: paperless-redis
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.2.2-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["--save", "", "--appendonly", "no"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-redis
+  namespace: paperless
+spec:
+  type: ClusterIP
+  selector:
+    app: paperless-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

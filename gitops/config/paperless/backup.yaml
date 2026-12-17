@@ -1,0 +1,196 @@
+# =============================================================================
+# paperless-ngx - naechtlicher Export + optionales Offsite-Backup (restic)
+#
+# Ablauf (01:30 Uhr, vor pg-dump 02:20 und Longhorn-Backup 03:00):
+#   1. initContainer "export": document_exporter -> PVC paperless-export
+#      (inkrementell, -d entfernt Geloeschtes, -f lesbare Dateinamen,
+#      -nt ohne Thumbnails). Der Export enthaelt Originale + Archiv-PDFs +
+#      manifest.json (alle Metadaten) und ist per document_importer auch in
+#      eine frische Instanz / andere Version wiederherstellbar - unabhaengig
+#      von Postgres-Version und Longhorn.
+#   2. Container "offsite": restic -> Hetzner Storage Box (SFTP, Port 23).
+#      Clientseitig AES-256-verschluesselt, dedupliziert, versioniert.
+#      Solange paperless-offsite-secret fehlt, wird der Schritt
+#      uebersprungen (Job bleibt gruen).
+#
+# Der Job muss die RWO-Volumes paperless-media/-data mitlesen: Longhorn-RWO
+# erlaubt mehrere Pods auf DEMSELBEN Node, daher die podAffinity zum
+# paperless-Pod.
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: paperless-export
+  namespace: paperless
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 30Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: paperless-backup
+  namespace: paperless
+spec:
+  schedule: "30 1 * * *"
+  timeZone: "Europe/Berlin"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 14400
+      template:
+        metadata:
+          labels:
+            app: paperless-backup
+        spec:
+          restartPolicy: Never
+          securityContext:
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app: paperless
+                  topologyKey: kubernetes.io/hostname
+          initContainers:
+            - name: export
+              image: ghcr.io/paperless-ngx/paperless-ngx:3.6.2
+              imagePullPolicy: IfNotPresent
+              # s6-/init umgehen und direkt als paperless-User (1000) laufen
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  cd /usr/src/paperless/src
+                  python3 manage.py document_exporter /usr/src/paperless/export \
+                    --delete --use-filename-format --no-thumbnail --no-progress-bar
+                  echo "Export fertig:"; du -sh /usr/src/paperless/export
+              envFrom:
+                - configMapRef:
+                    name: paperless-env
+              env:
+                - name: PAPERLESS_DBPASS
+                  valueFrom:
+                    secretKeyRef:
+                      name: paperless-secret
+                      key: POSTGRES_PASSWORD
+                - name: PAPERLESS_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: paperless-secret
+                      key: PAPERLESS_SECRET_KEY
+              volumeMounts:
+                - name: data
+                  mountPath: /usr/src/paperless/data
+                - name: media
+                  mountPath: /usr/src/paperless/media
+                  readOnly: true
+                - name: export
+                  mountPath: /usr/src/paperless/export
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 2Gi
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: offsite
+              image: docker.io/restic/restic:0.18.1
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  if [ -z "${RESTIC_REPOSITORY:-}" ]; then
+                    echo "paperless-offsite-secret fehlt - Offsite-Backup uebersprungen."
+                    exit 0
+                  fi
+                  # SSH-Ziel (uXXXXX@uXXXXX.your-storagebox.de) aus dem Repo-String
+                  target="$(echo "$RESTIC_REPOSITORY" | sed -E 's#^sftp:([^:]+):.*#\1#')"
+                  set -- -o "sftp.command=ssh -p 23 -i /ssh/id_ed25519 -o UserKnownHostsFile=/ssh/known_hosts -o StrictHostKeyChecking=yes ${target} -s sftp"
+                  # Repo beim allerersten Lauf anlegen ("cat config" schlaegt
+                  # nur bei nicht existierendem Repo fehl; init ueberschreibt
+                  # ein bestehendes Repo nie).
+                  restic "$@" cat config >/dev/null 2>&1 || restic "$@" init
+                  restic "$@" backup /export --host paperless --tag nightly
+                  restic "$@" forget --host paperless --keep-daily 7 --keep-weekly 5 --keep-monthly 24 --prune
+                  # Stichprobe: 5% der Daten pro Lauf tatsaechlich lesen
+                  restic "$@" check --read-data-subset=5%
+                  restic "$@" snapshots --latest 3
+              env:
+                - name: RESTIC_CACHE_DIR
+                  value: /cache
+                - name: RESTIC_REPOSITORY
+                  valueFrom:
+                    secretKeyRef:
+                      name: paperless-offsite-secret
+                      key: RESTIC_REPOSITORY
+                      optional: true
+                - name: RESTIC_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: paperless-offsite-secret
+                      key: RESTIC_PASSWORD
+                      optional: true
+              volumeMounts:
+                - name: export
+                  mountPath: /export
+                  readOnly: true
+                - name: ssh
+                  mountPath: /ssh
+                  readOnly: true
+                - name: cache
+                  mountPath: /cache
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: paperless-data
+            - name: media
+              persistentVolumeClaim:
+                claimName: paperless-media
+            - name: export
+              persistentVolumeClaim:
+                claimName: paperless-export
+            - name: cache
+              emptyDir: {}
+            - name: ssh
+              secret:
+                secretName: paperless-offsite-secret
+                optional: true
+                defaultMode: 0400
+                items:
+                  - key: id_ed25519
+                    path: id_ed25519
+                  - key: known_hosts
+                    path: known_hosts

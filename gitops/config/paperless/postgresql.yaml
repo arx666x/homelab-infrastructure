@@ -1,0 +1,163 @@
+# =============================================================================
+# PostgreSQL fuer paperless-ngx - dedizierte Instanz (Muster: vaultwarden)
+#
+# Warum Postgres statt SQLite: Webserver, Consumer und Celery-Worker schreiben
+# parallel - beim Massenimport (~15k Dateien) fuehrt das bei SQLite zu
+# "database is locked". Eigene Instanz = eigener Blast-Radius, DB/User
+# entstehen per POSTGRES_DB/_USER beim ersten Start.
+#
+# Postgres 18 (wie das offizielle paperless-Compose-Beispiel). ACHTUNG: Ab
+# dem 18er-Image liegt PGDATA unter /var/lib/postgresql/18/docker - das
+# Volume wird deshalb auf /var/lib/postgresql gemountet, PGDATA NICHT gesetzt.
+# preStop-Hook + 60s Grace Period (Incident 2026-08-03, docs/upgrades/argocd.md).
+# Secret: paperless-secret (Key POSTGRES_PASSWORD).
+# =============================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: paperless-postgresql
+  namespace: paperless
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: paperless
+    app.kubernetes.io/component: database
+spec:
+  serviceName: paperless-postgresql-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgresql
+      app.kubernetes.io/instance: paperless
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgresql
+        app.kubernetes.io/instance: paperless
+        app.kubernetes.io/component: database
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 999
+        runAsUser: 999
+        runAsNonRoot: true
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+      containers:
+        - name: postgresql
+          image: docker.io/library/postgres:18-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgresql
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_DB
+              value: paperless
+            - name: POSTGRES_USER
+              value: paperless
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret
+                  key: POSTGRES_PASSWORD
+            # Seiten-Checksummen: Korruption wird beim Lesen erkannt statt
+            # still weitergereicht (wirkt nur beim allerersten initdb).
+            - name: POSTGRES_INITDB_ARGS
+              value: "--data-checksums"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - exec pg_ctl stop -D "${PGDATA:-/var/lib/postgresql/18/docker}" -m fast -w -t 55
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - exec pg_isready -U paperless -d paperless -h 127.0.0.1 -p 5432
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - exec pg_isready -U paperless -d paperless -h 127.0.0.1 -p 5432
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 50m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: longhorn
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-postgresql
+  namespace: paperless
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: paperless
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: paperless
+---
+# Headless Service für StatefulSet-DNS
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless-postgresql-headless
+  namespace: paperless
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: paperless
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: paperless
