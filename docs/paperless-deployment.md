@@ -107,9 +107,12 @@ Globale Rechte der Gruppe `Familie`:
 Damit Dokumente bei allen landen, egal über welchen Weg sie kommen (Weboberfläche, App, Mail, Mac-Skript),
 gibt es **einen Workflow**:
 
-- *Workflows → Hinzufügen*, Name „Familie darf alles“
-- Auslöser: **Dokument hinzugefügt**, alle Quellen, kein Filter
+- *Arbeitsabläufe → Hinzufügen*, Name „Familie darf alles“, Sortierreihenfolge `0`
+- Auslöser: **Dokument hinzugefügt**, keine Filter. Bei diesem Auslöser gibt es keinen Quellen-Filter; den
+  bietet nur „Verarbeitung gestartet“. Ohne Filter greift er für jedes neue Dokument, egal woher es kommt.
 - Aktion: **Zuweisung** → *Bearbeitungsrechte erteilen: Gruppe `Familie`* (schließt Ansehen ein)
+- Bereits vorhandene Dokumente: in der Dokumentliste alle auswählen → *Berechtigungen* → Gruppe `Familie`
+  bearbeiten lassen.
 
 Zusätzlich setzt jeder Benutzer unter *Einstellungen → Berechtigungen* als Standard „Bearbeiten: Gruppe Familie“.
 Das gilt für Tags, Korrespondenten usw., die man in der Weboberfläche neu anlegt. Das Import-Skript legt Tags und
