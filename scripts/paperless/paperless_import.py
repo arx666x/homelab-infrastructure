@@ -151,13 +151,36 @@ def parse_name(stem: str) -> dict:
     return dict(datum=None, quelle="", korrespondent="", titel=_clean(s))
 
 
+def split_name(path: Path) -> tuple[str, str]:
+    """(Endung, Name ohne Endung) - robust gegen Altlasten im Bestand:
+    "x.pdf 2" / "x.pdf " / "x.pdf (… in Konflikt stehende Kopie …)" -> .pdf,
+    "2015.03.07 - Amazon - Kabel" (ohne Endung) -> Endung per Dateikopf."""
+    name = path.name
+    if m := re.match(r"^(.*)\.(pdf)(?:\s.*)?$", name, re.I):
+        return ".pdf", m.group(1)
+    if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", path.suffix):
+        return path.suffix.lower(), path.stem
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        head = b""
+    if head.startswith(b"%PDF"):
+        return ".pdf", name
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg", name
+    if head.startswith(b"\x89PNG"):
+        return ".png", name
+    return "", name
+
+
 def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
     rel = path.relative_to(src)
     folders = list(rel.parts[:-1])
     row = dict.fromkeys(CSV_FIELDS, "")
     row["pfad"] = str(rel)
 
-    ext = path.suffix.lower()
+    ext, stem = split_name(path)
     if ext not in SUPPORTED:
         row.update(aktion="skip", grund=f"Dateityp {ext or '(ohne)'}")
         return row
@@ -165,9 +188,9 @@ def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
         row.update(aktion="skip", grund="leere Datei")
         return row
 
-    info = parse_name(path.stem)
+    info = parse_name(stem)
     year_hint = next((f for f in reversed(folders) if re.fullmatch(r"(19|20)\d{2}", f)), "")
-    if not year_hint and (m := RE_YEAR.search(path.stem)):
+    if not year_hint and (m := RE_YEAR.search(stem)):
         year_hint = m.group(1)
 
     tags = [f for f in folders if not re.fullmatch(r"\d+", f.strip())]
@@ -298,7 +321,9 @@ class Api:
         parts = []
         for k, v in fields:
             parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
-        fname = path.name.replace('"', "'")
+        ext, stem = split_name(path)
+        # Saubere Endung mitschicken (Altlasten wie "x.pdf 2" / ohne Endung)
+        fname = f"{stem}{ext}".replace('"', "'")
         parts.append(
             f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{fname}"\r\n'
             f"Content-Type: application/octet-stream\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
@@ -432,12 +457,13 @@ def cmd_inbox(args) -> None:
         print(f"{dt.datetime.now():%F %T} paperless nicht erreichbar, spaeter erneut: {e}")
         return
     for path in files:
-        if path.suffix.lower() not in SUPPORTED:
+        ext, stem = split_name(path)
+        if ext not in SUPPORTED:
             bad_dir.mkdir(exist_ok=True)
             path.rename(bad_dir / path.name)
             print(f"{dt.datetime.now():%F %T} nicht unterstuetzt: {path.name}")
             continue
-        info = parse_name(path.stem)
+        info = parse_name(stem)
         fields = []
         if info["titel"]:
             fields.append(("title", info["titel"]))
