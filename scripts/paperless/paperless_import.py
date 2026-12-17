@@ -212,6 +212,42 @@ def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
     return row
 
 
+def _corr_key(name: str) -> str:
+    """Vergleichsschluessel: Gross/Klein, Leerzeichen, Bindestriche, &, Punkte egal."""
+    return re.sub(r"[\s\-_&.+]+", "", name.casefold())
+
+
+# Bevorzugte Schreibweise, wo die haeufigste Variante unschoen ist
+# (Schluessel egal in welcher Schreibweise, wird per _corr_key verglichen).
+PREFERRED_CORRESPONDENTS = [
+    "Deutsche Familienversicherung", "NotebooksBilliger", "Cyberport", "Slewo", "BAFA",
+]
+
+
+def unify_correspondents(rows: list[dict]) -> list[tuple[str, list[str]]]:
+    """Schreibvarianten ("iC Consult" / "ic Consult" / "icConsult") auf die
+    haeufigste Schreibweise vereinheitlichen. Aendert nur den Plan, nie die
+    Dateien im Tresor. Gibt die Zusammenfuehrungen zur Anzeige zurueck."""
+    groups: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for r in rows:
+        if r["korrespondent"]:
+            groups[_corr_key(r["korrespondent"])][r["korrespondent"]] += 1
+    canon, merges = {}, []
+    preferred = {_corr_key(n): n for n in PREFERRED_CORRESPONDENTS}
+    for counter in groups.values():
+        # haeufigste Schreibweise; bei Gleichstand die mit mehr Grossbuchstaben
+        best = max(counter, key=lambda n: (counter[n], sum(c.isupper() for c in n), n))
+        best = preferred.get(_corr_key(best), best)
+        for variant in counter:
+            canon[variant] = best
+        if len(counter) > 1:
+            merges.append((best, sorted(v for v in counter if v != best)))
+    for r in rows:
+        if r["korrespondent"]:
+            r["korrespondent"] = canon[r["korrespondent"]]
+    return sorted(merges, key=lambda m: m[0].casefold())
+
+
 def cmd_plan(args) -> None:
     src = Path(args.src).expanduser().resolve()
     if not src.is_dir():
@@ -223,6 +259,8 @@ def cmd_plan(args) -> None:
             if name.startswith(("._", "~$")) or name.lower() in JUNK_NAMES or name.startswith("."):
                 continue
             rows.append(plan_entry(src, Path(root) / name, args.import_tag))
+
+    merges = unify_correspondents(rows)
 
     out = Path(args.out).expanduser()
     with out.open("w", newline="", encoding="utf-8-sig") as fh:
@@ -243,6 +281,10 @@ def cmd_plan(args) -> None:
     print(f"\nKorrespondenten: {len(corr)} verschiedene, haeufigste:")
     for k, v in corr.most_common(15):
         print(f"  {v:6d}  {k}")
+    if merges:
+        print(f"\nSchreibvarianten zusammengefuehrt ({len(merges)}):")
+        for best, variants in merges:
+            print(f"  {best}  <-  {', '.join(variants)}")
     tags = collections.Counter(t for r in up for t in r["tags"].split(" | ") if t)
     print(f"\nTags: {len(tags)} verschiedene, haeufigste:")
     for k, v in tags.most_common(20):

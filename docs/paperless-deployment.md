@@ -142,23 +142,33 @@ die schon im Tresor stehen, lehnt paperless als Duplikat ab (gleiche Prüfsumme)
 
 ### Migration des Altbestands
 
-1. Tresor in Cryptomator entsperren. Vorher in iCloud den Tresor-Ordner auf **„Immer behalten“** stellen
-   (Finder → Rechtsklick), sonst hängt das Lesen bei Dateien, die nur in der Cloud liegen. Das Einlesen über
-   Cryptomator/iCloud ist langsam; bei Bedarf den entsperrten Inhalt erst lokal kopieren und von dort importieren.
+1. **Lokal kopieren, nicht nach `~/SnapScan`.** Tresor entsperren und den Inhalt in einen eigenen Ordner
+   kopieren, Struktur inklusive (z. B. `~/Dokumentenarchiv-Import`). Das spart Zeit: Allein das Auflisten über
+   Cryptomator/iCloud dauert ca. 16 Minuten, beim Upload werden die vollen 4 GB gelesen. `~/SnapScan` ist
+   ungeeignet, weil `inbox` nur die oberste Ebene liest, keine Ordner-Tags vergibt und ohne Durchsicht der
+   CSV sofort hochlädt.
+
+   ```bash
+   rsync -a --exclude='.DS_Store' /Volumes/NB9rCeOrPE_T/ ~/Dokumentenarchiv-Import/
+   ```
+
+   Die Kopie liegt unverschlüsselt auf der Mac-Platte (FileVault). Nach Abschluss der Migration wieder löschen.
 2. **Plan erzeugen** und durchsehen (CSV mit Semikolon, öffnet sich direkt in Numbers/Excel):
 
    ```bash
-   ./scripts/paperless/paperless_import.py plan /Volumes/NB9rCeOrPE_T --out ~/paperless-plan.csv
+   ./scripts/paperless/paperless_import.py plan ~/Dokumentenarchiv-Import --out ~/paperless-plan.csv
    ```
 
    Die Zusammenfassung zeigt übersprungene Dateitypen, Datumsquellen, Korrespondenten und Tags.
-   In der CSV kannst du Korrespondenten-Schreibweisen vereinheitlichen, `aktion` auf `skip` setzen und Daten nachtragen.
+   Schreibvarianten von Korrespondenten (`iC Consult`/`icConsult`, `VMWare`/`VMware`) führt das Skript selbst
+   zusammen (häufigste Schreibweise, Ausnahmen in `PREFERRED_CORRESPONDENTS`). Die Dateien im Tresor bleiben
+   unverändert. In der CSV kannst du weitere Namen anpassen, `aktion` auf `skip` setzen und Daten nachtragen.
    Die Spalte `grund` markiert Widersprüche zwischen Jahr im Dateinamen und Jahresordner.
 3. **Testlauf mit 50 Dokumenten**, dann in der Weboberfläche Dokumenttypen, Korrespondenten und automatische
    Zuordnung einrichten:
 
    ```bash
-   ./scripts/paperless/paperless_import.py upload ~/paperless-plan.csv --src /Volumes/NB9rCeOrPE_T --limit 50
+   ./scripts/paperless/paperless_import.py upload ~/paperless-plan.csv --src ~/Dokumentenarchiv-Import --limit 50
    ./scripts/paperless/paperless_import.py status ~/paperless-plan.csv
    ```
 
