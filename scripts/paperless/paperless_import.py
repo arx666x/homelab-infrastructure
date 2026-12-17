@@ -93,7 +93,13 @@ RE_YM_NAME = re.compile(rf"(?<!\d)((?:19|20)\d{{2}}){SEP}*({MONTH_RE})\b", re.I)
 RE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 CSV_FIELDS = ["aktion", "grund", "pfad", "datum", "datum_quelle", "jahr_hinweis",
-              "korrespondent", "titel", "tags"]
+              "korrespondent", "titel", "tags", "sha256"]
+
+# Steuer-Sammelordner: Steuer/Unterlagen/<Steuerjahr>/... enthaelt Kopien von
+# Dokumenten, deren Original anderswo im Archiv liegt. Statt einer zweiten
+# Ablage wird daraus der Tag "Steuer <Jahr>" am Original.
+RE_TAX = re.compile(r"^Steuer/Unterlagen/((?:19|20)\d{2})(?:/|$)", re.I)
+TAX_TAG = "Steuer {}"
 
 
 # --------------------------------------------------------------------------
@@ -174,6 +180,14 @@ def split_name(path: Path) -> tuple[str, str]:
     return "", name
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
     rel = path.relative_to(src)
     folders = list(rel.parts[:-1])
@@ -189,11 +203,17 @@ def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
         return row
 
     info = parse_name(stem)
-    year_hint = next((f for f in reversed(folders) if re.fullmatch(r"(19|20)\d{2}", f)), "")
+    tax = RE_TAX.match(rel.as_posix())
+    # Im Steuerordner ist der Jahresordner das Steuerjahr, nicht das Belegjahr
+    hint_folders = folders[3:] if tax else folders
+    year_hint = next((f for f in reversed(hint_folders) if re.fullmatch(r"(19|20)\d{2}", f)), "")
     if not year_hint and (m := RE_YEAR.search(stem)):
         year_hint = m.group(1)
 
-    tags = [f for f in folders if not re.fullmatch(r"\d+", f.strip())]
+    if tax:
+        tags = [TAX_TAG.format(tax.group(1))] + [f for f in folders[3:] if not re.fullmatch(r"\d+", f.strip())]
+    else:
+        tags = [f for f in folders if not re.fullmatch(r"\d+", f.strip())]
     if import_tag:
         tags.append(import_tag)
 
@@ -205,6 +225,7 @@ def plan_entry(src: Path, path: Path, import_tag: str) -> dict:
         korrespondent=info["korrespondent"],
         titel=info["titel"],
         tags=" | ".join(tags),
+        sha256=file_sha256(path),
     )
     # Datum aus dem Namen widerspricht dem Jahresordner -> zur Durchsicht markieren
     if info["datum"] and year_hint and str(info["datum"].year) != year_hint:
@@ -222,6 +243,64 @@ def _corr_key(name: str) -> str:
 PREFERRED_CORRESPONDENTS = [
     "Deutsche Familienversicherung", "NotebooksBilliger", "Cyberport", "Slewo", "BAFA",
 ]
+
+
+def merge_duplicates(rows: list[dict]) -> dict[str, int]:
+    """Inhaltsgleiche Dateien nur einmal hochladen.
+
+    Behalten wird bevorzugt das Original ausserhalb des Steuer-Sammelordners,
+    bei mehreren das mit den meisten Angaben (Korrespondent, Datum aus dem
+    Namen). Es erhaelt die Tags ALLER Fundorte (also auch "Steuer 2024") und
+    fehlende Angaben von den Kopien. Die Kopien bekommen aktion=duplikat.
+    Steuer-Dateien ohne inhaltsgleiches Gegenstueck, aber mit gleichnamiger
+    Datei anderswo, werden zur Durchsicht markiert (z.B. neu gescannt).
+    """
+    up = [r for r in rows if r["aktion"] == "upload"]
+    groups: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in up:
+        groups[r["sha256"]].append(r)
+
+    def rank(r):
+        return (RE_TAX.match(r["pfad"]) is None, bool(r["korrespondent"]),
+                r["datum_quelle"].startswith("name:"), -len(r["pfad"]))
+
+    stats = collections.Counter()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keep = max(members, key=rank)
+        tags = [t for t in keep["tags"].split(" | ") if t]
+        for r in members:
+            if r is keep:
+                continue
+            for t in (t for t in r["tags"].split(" | ") if t):
+                if t not in tags:
+                    tags.append(t)
+            for field in ("datum", "korrespondent"):
+                if not keep[field] and r[field]:
+                    keep[field] = r[field]
+                    if field == "datum":
+                        keep["datum_quelle"] = r["datum_quelle"]
+            r["aktion"] = "duplikat"
+            r["grund"] = f"identisch mit {keep['pfad']}"
+            stats["steuer_kopien" if RE_TAX.match(r["pfad"]) else "sonstige_kopien"] += 1
+        keep["tags"] = " | ".join(tags)
+        stats["gruppen"] += 1
+
+    # Steuer-Kopien, deren Original anders aussieht (gleicher Name, anderer Inhalt)
+    by_name = collections.defaultdict(list)
+    for r in rows:
+        if r["aktion"] in ("upload", "duplikat") and not RE_TAX.match(r["pfad"]):
+            by_name[r["pfad"].rsplit("/", 1)[-1].casefold()].append(r["pfad"])
+    for r in up:
+        if r["aktion"] == "upload" and RE_TAX.match(r["pfad"]):
+            twins = by_name.get(r["pfad"].rsplit("/", 1)[-1].casefold())
+            if twins:
+                r["grund"] = f"gleichnamig, aber anderer Inhalt: {twins[0]}"
+                stats["steuer_nur_namensgleich"] += 1
+            else:
+                stats["steuer_ohne_original"] += 1
+    return stats
 
 
 def unify_correspondents(rows: list[dict]) -> list[tuple[str, list[str]]]:
@@ -259,7 +338,10 @@ def cmd_plan(args) -> None:
             if name.startswith(("._", "~$")) or name.lower() in JUNK_NAMES or name.startswith("."):
                 continue
             rows.append(plan_entry(src, Path(root) / name, args.import_tag))
+            if len(rows) % 1000 == 0:
+                print(f"  ... {len(rows)} Dateien gelesen", end="\r", flush=True)
 
+    dup_stats = merge_duplicates(rows)
     merges = unify_correspondents(rows)
 
     out = Path(args.out).expanduser()
@@ -273,10 +355,15 @@ def cmd_plan(args) -> None:
     print("Uebersprungen:")
     for k, v in collections.Counter(r["grund"] for r in rows if r["aktion"] == "skip").most_common():
         print(f"  {v:6d}  {k}")
+    print(f"\nInhaltsgleiche Dateien: {dup_stats['gruppen']} Gruppen, nur einmal hochgeladen "
+          f"({dup_stats['steuer_kopien']} Steuer-Kopien, {dup_stats['sonstige_kopien']} sonstige)")
+    print(f"Steuer-Ordner ohne identisches Original: {dup_stats['steuer_nur_namensgleich']} mit "
+          f"gleichnamiger, aber abweichender Datei (Spalte 'grund'), "
+          f"{dup_stats['steuer_ohne_original']} nur im Steuerordner")
     print("\nDatumsquelle:")
     for k, v in collections.Counter(r["datum_quelle"] for r in up).most_common():
         print(f"  {v:6d}  {k}")
-    print(f"\n  {sum(1 for r in up if r['grund'])} mit Jahres-Widerspruch (Spalte 'grund')")
+    print(f"\n  {sum(1 for r in up if r['grund'].startswith('Jahr'))} mit Jahres-Widerspruch (Spalte 'grund')")
     corr = collections.Counter(r["korrespondent"] for r in up if r["korrespondent"])
     print(f"\nKorrespondenten: {len(corr)} verschiedene, haeufigste:")
     for k, v in corr.most_common(15):

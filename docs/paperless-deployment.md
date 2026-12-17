@@ -126,6 +126,24 @@ security add-generic-password -s paperless-api -a "$USER" -w
 Jeder Ordnername wird zum Tag, außer reinen Zahlen (Jahre, Monate). Dazu kommt `Altbestand`.
 `…/Abrechnungen/Gehaltsabrechnungen Achim/2026/x.pdf` → Tags `Abrechnungen`, `Gehaltsabrechnungen Achim`, `Altbestand`.
 
+### Steuerunterlagen
+
+`Steuer/Unterlagen/<Jahr>/…` enthält im Tresor Kopien von Dokumenten, deren Original anderswo liegt. In paperless
+gibt es dafür keine zweite Ablage. Die Steuerzuordnung wird zum Tag **`Steuer <Jahr>`** am Original:
+
+- `plan` bildet über jede Datei eine SHA-256-Prüfsumme. Inhaltsgleiche Dateien werden nur einmal hochgeladen,
+  bevorzugt das Original außerhalb von `Steuer/`. Es erhält die Tags aller Fundorte, also z. B. `Steuer 2024`.
+  Die Kopien stehen mit `aktion=duplikat` in der CSV.
+- Maßgeblich ist das Steuerjahr aus dem Ordner, nicht das Belegdatum: Eine Rechnung von 2023 in
+  `Steuer/Unterlagen/2024` bekommt `Steuer 2024`.
+- Steuer-Dateien mit gleichnamigem, aber inhaltlich anderem Gegenstück (z. B. neu gescannt) werden hochgeladen und
+  in `grund` markiert. Nach dem Import kurz durchsehen und das schlechtere Exemplar löschen.
+- Andere Steuerordner (Bescheide, Lohnsteuerbescheinigungen …) behalten ihre normalen Ordner-Tags.
+
+**Künftig:** Nichts mehr kopieren, sondern dem Dokument in paperless den Tag `Steuer 2026` geben (geht auch in der
+App). Zur Steuererklärung nach dem Tag filtern → alle auswählen → *Herunterladen* (ZIP). Pro Jahr lohnt sich eine
+gespeicherte Ansicht auf der Startseite.
+
 ### Laufender Betrieb: ~/SnapScan
 
 ScanSnap Home speichert weiter nach `~/SnapScan`. Der launchd-Agent lädt neue Dateien hoch und verschiebt sie
