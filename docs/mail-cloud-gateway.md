@@ -670,11 +670,28 @@ Prometheus --> Service edge/vps-node-exporter:9100 --> edge-gateway-Pod (HAProxy
 Lesart: alle `ext-*` rot **und** `VPSNodeExporterDown` → VPS oder edge-Tunnel weg. Nur Mail-Probes rot +
 Handshake `stalwart` alt → Stalwart-Tunnel. Einzelne Probe rot → Dienst im Cluster.
 
-**Noch offen: Dead-Man's-Switch.** Fällt das Heim-Internet oder der ganze Cluster aus, kann keiner dieser
-Alarme rausgehen. Plan: Alertmanager-`Watchdog` (feuert immer) per `webhook_configs` mit `url_file` minütlich
-an einen externen Heartbeat-Check (z. B. healthchecks.io), der bei Ausbleiben selbst per Mail meldet. Braucht
-ein Konto beim Anbieter und die Ping-URL als SealedSecret – erst dann die Route eintragen, sonst startet der
-Alertmanager-Pod mit fehlendem Secret nicht.
+**4. Dead-Man's-Switch** (seit 2026-12-17, Commit `bd975d7`): Fällt das Heim-Internet, der Cluster,
+Prometheus oder der Alertmanager aus, kann keiner der Alarme oben rausgehen. Deshalb pingt der
+Alertmanager mit dem immer feuernden Alert `Watchdog` einen Check bei **healthchecks.io**
+(„Homelab Alertmanager“, Period 5 min, Grace 5 min). Bleibt der Ping ~10 min aus, meldet healthchecks.io
+per Mail (Konto von Achim).
+
+- Route `alertname = Watchdog` → Receiver `healthchecks-heartbeat` (`webhook_configs`, `url_file`,
+  `send_resolved: false`), `group_interval`/`repeat_interval` 1m → in der Praxis ein Ping alle ~2 min.
+  `Watchdog` geht dadurch nicht mehr an Telegram.
+- Ping-URL nur als SealedSecret `alertmanager-heartbeat` (`gitops/config/monitoring/sealed-alertmanager-heartbeat.yaml`,
+  Key `url`), gemountet über `alertmanagerSpec.secrets`. Neu versiegeln:
+
+  ```bash
+  read -rs "u?Ping-URL (verdeckt): " && echo && printf '%s' "$u" | kubectl create secret generic alertmanager-heartbeat -n monitoring --from-file=url=/dev/stdin --dry-run=client -o json | kubeseal --cert gitops/sealed-secrets/pub-cert.pem --format yaml > gitops/config/monitoring/sealed-alertmanager-heartbeat.yaml && unset u
+  ```
+
+- Prüfen: Alertmanager-Metrik `alertmanager_notifications_total{integration="webhook"}` steigt,
+  `alertmanager_notifications_failed_total{integration="webhook"}` bleibt 0; in healthchecks.io „Last ping“.
+- Rollout-Erfahrung: Secret (App `monitoring-secrets`, Wave 3) und Alertmanager (Wave 4) synchronisieren als
+  getrennte Apps nicht zwingend in dieser Reihenfolge – der Pod hing ~1 min in `Init`, bis das Secret da war,
+  und lief dann von selbst an. Ein **neues** Alertmanager-Secret deshalb lieber zuerst allein pushen.
+- Wartungsfenster (Cluster bewusst aus): Check in healthchecks.io vorher pausieren.
 
 **Weitere Optionen (nicht umgesetzt):** externer Uptime-Check (Uptime Kuma, UptimeRobot) für die Sicht aus
 dem echten Internet; Hetzner-Console-Graphen (ohne Benachrichtigung).
@@ -776,5 +793,5 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 - [x] `linuxserver/wireguard` mit `Table = off`: Edge ok; im Stalwart-Pod ohne s6 gestartet (`adf93aa`), `ip rule` 100 → Tabelle 200 geprüft
 - [ ] OpenCloud: Rolle „User Light“ / E-Mail-Gastzugang mit eingebautem IDM
 - [x] Absenderadressen von Vaultwarden/ChromeIQ vs. SPF `-all` (5.7) – beide Gmail, unkritisch
-- [x] Monitoring-Probes + VPS-Metriken (6.2, 2026-12-17); offen: Dead-Man's-Switch
+- [x] Monitoring-Probes + VPS-Metriken + Dead-Man's-Switch (6.2, 2026-12-17)
 - [ ] OpenCloud Production-Releases ab April 2027 kostenpflichtig → Wechsel auf `opencloud-rolling` planen
