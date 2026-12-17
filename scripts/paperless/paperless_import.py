@@ -376,7 +376,9 @@ def cmd_plan(args) -> None:
     print(f"\nTags: {len(tags)} verschiedene, haeufigste:")
     for k, v in tags.most_common(20):
         print(f"  {v:6d}  {k}")
-    print("\nTipp: Korrespondenten-Schreibweisen in der CSV vereinheitlichen, bevor hochgeladen wird.")
+    print("\nReine Schreibvarianten sind oben bereits zusammengefuehrt. Was das Skript nicht wissen kann\n"
+          "(z.B. 'Taxi' vs. 'Taxi 301000'), laesst sich optional in der CSV (Spalte 'korrespondent')\n"
+          "oder spaeter in paperless angleichen.")
 
 
 # --------------------------------------------------------------------------
