@@ -3,6 +3,8 @@ kind: Kustomization
 
 resources:
   - sealed-alertmanager-credentials.yaml
+  # Ping-URL des Dead-Man's-Switch (healthchecks.io), Route Watchdog in gitops/apps/monitoring.yaml
+  - sealed-alertmanager-heartbeat.yaml
   - sealed-grafana-admin-secret.yaml
   - sealed-grafana-oidc-secret.yaml
   - sealed-upgrade-agent-credentials.yaml

@@ -1,0 +1,13 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: alertmanager-heartbeat
+  namespace: monitoring
+spec:
+  encryptedData:
+    url: AgCeVtXQ2Qkrz96NH4bwCFpJAUeFncTMW7nYqAcHAfbE+HONE0ldAR8mzZWIL6tEPyOAz8DIxHGJCdMHq1SrEzrDq32mr+H8j3xBBlEaZlxTHAXtXs253XyGZ0j4dQ4e/poXp15uVDIdWFsHv1Hajprb9c7oKOJ/7qztN42t3Mk61ttRcxrioaFXZNBHF3Xmx+fcpJrbjGoIe1o7uqTbUJMD7Kj6hiGwqRGN7wJ3RyHKLuK3fLIEjGVV8OUOW94hDm8PL07WCBNRJaIzVroqHGBCfmPULuI2TL8nTbwV1MRVwN5DnKJH10JXefMMzlfVpOJ5ol7P22EfGWtr9GKekIbxy1ApK1JNircrMrP7LAq0h0JszyFaiIKvTXG8xWFo5n1xhKEAhY7f7nwo8GdV5LkT/fntCp7dslZ8PbuYVTxiWWsIo8g6u4hebs0zH/3a0MuC1omUPiCHMBSIgUsij4E//zjhCNvyKTTPZDW4dwzadq1YpoUIGjMexB36QEd6AsSfn1aJF1bBsNgxMLvxsMTn/LfKEem89YlTSFgnsEj2UlFnbI/Xogt4uxCTws9zGdyY/hdREmjc+08NaG7nB6Ss9vn2nILOBvsqcB582CGgM5GiRSQ2a2yRLJtmIpj5Nt39fvKoEXH/4XhX+fyfDn2K/uaF7Y09nT5DFiQfT9TyyNxZFeE2luxh1MYezZCHE+Haj7GlL2e45rk/JZUg9QYzybu+LGnNQshF7mAaTeizlsrgKxsj+vOneE0OePgioSmpxtyvJUjk+w==
+  template:
+    metadata:
+      name: alertmanager-heartbeat
+      namespace: monitoring
