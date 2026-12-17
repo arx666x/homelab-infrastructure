@@ -622,7 +622,7 @@ RocksDB-Snapshots aus Longhorn sind absturzkonsistent. Vor Stalwart-Upgrades zus
 Seit 2026-12-17 (Commit `f257c09`). Alarme gehen wie alle anderen über Alertmanager nach Telegram,
 `critical` zusätzlich per Mail.
 
-**1. Ende-zu-Ende-Probes** (`gitops/apps/blackbox-exporter.yaml`, Label `service="external-access"`): Der
+**1. Ende-zu-Ende-Probes** (`gitops/apps/blackbox-exporter.yaml`, Label `target="ext-*"`): Der
 Blackbox-Exporter prüft aus dem Cluster über das Internet und den VPS – denselben Weg wie ein Nutzer
 unterwegs. `vault`, `cloud` und `mta-sts` zeigen intern per Pi-hole direkt auf Traefik, deshalb gehen diese
 Probes an die VPS-IP mit Host-Header und SNI.

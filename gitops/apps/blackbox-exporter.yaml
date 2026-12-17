@@ -95,7 +95,8 @@ spec:
             # (HAProxy/SNI) -> WireGuard -> edge-gateway/Stalwart -> Dienst.
             # vault/cloud/mta-sts zeigen intern per Pi-hole direkt auf Traefik,
             # deshalb Ziel = VPS-IP mit Host-Header + SNI. mail zeigt ueberall
-            # auf den VPS. Alerts: Gruppe "external-access" in monitoring.yaml.
+            # auf den VPS. Alerts: Gruppe "external-access" in monitoring.yaml,
+            # selektiert ueber das target-Label ext-* (nicht ueber "service").
             # Doku: docs/mail-cloud-gateway.md 6.2
             ext_vault:
               prober: http

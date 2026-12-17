@@ -494,14 +494,15 @@ spec:
                       description: "Das LDAPS-Zertifikat des DC (AD CS, SERI-Root-CA) laeuft bald ab. Erneuerung im Gast, siehe scripts/setup-ad-dc.ps1 Phase 3."
 
               # Externer Zugriff ueber den Hetzner-VPS (Mail, Kalender, Vault,
-              # Cloud). Probes: gitops/apps/blackbox-exporter.yaml (service
-              # external-access), VPS-Metriken: Job vps-node-exporter.
+              # Cloud). Probes: gitops/apps/blackbox-exporter.yaml (target-Label
+              # ext-*; das "service"-Label dort haengt nur am ServiceMonitor,
+              # nicht an den Metriken), VPS-Metriken: Job vps-node-exporter.
               # Doku: docs/mail-cloud-gateway.md 6.2
               - name: external-access
                 interval: 1m
                 rules:
                   - alert: ExternalAccessProbeFailed
-                    expr: probe_success{service="external-access"} == 0
+                    expr: probe_success{target=~"ext-.*",target!="ext-sni-blocked"} == 0
                     for: 5m
                     labels:
                       severity: critical
@@ -510,7 +511,7 @@ spec:
                       description: "Die Probe {{ $labels.target }} ({{ $labels.instance }}) ueber den Hetzner-VPS schlaegt seit 5 Minuten fehl - von unterwegs ist der Dienst weg (bei mail-Probes auch zuhause). Fallen alle gleichzeitig aus: VPS oder Tunnel pruefen (ssh -i ~/.ssh/hetzner_mail_gw root@167.235.146.134 wg show). Einzeln: Dienst im Cluster pruefen. Runbook: docs/mail-cloud-gateway.md 6.5."
 
                   - alert: ExternalAccessProbeMissing
-                    expr: count(probe_success{service="external-access"}) < 8 or absent(probe_success{service="external-access"})
+                    expr: count(probe_success{target=~"ext-.*",target!="ext-sni-blocked"}) < 8 or absent(probe_success{target=~"ext-.*",target!="ext-sni-blocked"})
                     for: 15m
                     labels:
                       severity: warning
@@ -528,7 +529,7 @@ spec:
                       description: "Ein interner Hostname ist ueber den Hetzner-VPS von aussen erreichbar. https_allowed_sni in ansible/inventory/group_vars/mail_gateway.yml und die IngressRoutes auf websecure-ext pruefen."
 
                   - alert: ExternalAccessCertExpiring
-                    expr: (probe_ssl_earliest_cert_expiry{service="external-access"} - time()) / 86400 < 14
+                    expr: (probe_ssl_earliest_cert_expiry{target=~"ext-.*",target!="ext-sni-blocked"} - time()) / 86400 < 14
                     for: 1h
                     labels:
                       severity: warning
