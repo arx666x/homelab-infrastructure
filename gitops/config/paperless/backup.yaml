@@ -53,6 +53,9 @@ spec:
             app: paperless-backup
         spec:
           restartPolicy: Never
+          # Kubernetes injiziert fuer den Service "paperless" sonst PAPERLESS_PORT=tcp://...,
+          # das paperless als eigenen Port liest (granian: '--port ... is not a valid integer').
+          enableServiceLinks: false
           securityContext:
             fsGroup: 1000
             seccompProfile:

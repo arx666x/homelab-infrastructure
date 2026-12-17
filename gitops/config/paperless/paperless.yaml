@@ -64,6 +64,9 @@ spec:
         app: paperless
     spec:
       terminationGracePeriodSeconds: 60
+      # Kubernetes injiziert fuer den Service "paperless" sonst PAPERLESS_PORT=tcp://...,
+      # das paperless als eigenen Port liest (granian: '--port ... is not a valid integer').
+      enableServiceLinks: false
       # Das Image startet als root (s6-overlay) und wechselt selbst auf
       # USERMAP_UID 1000; fsGroup sorgt fuer Schreibrechte auf den Volumes.
       securityContext:
