@@ -1,0 +1,18 @@
+# Scrape-Ziel fuer den node_exporter des Hetzner-VPS (Job vps-node-exporter in
+# gitops/apps/monitoring.yaml). Der edge-gateway-Pod reicht :9100 durch den
+# WireGuard-Tunnel an 10.200.0.1:9100 weiter (HAProxy-Frontend ft_vps_metrics).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vps-node-exporter
+  namespace: edge
+  labels:
+    app: edge-gateway
+spec:
+  selector:
+    app: edge-gateway
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: vps-metrics
+      protocol: TCP

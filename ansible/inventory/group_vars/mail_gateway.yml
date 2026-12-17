@@ -45,6 +45,12 @@ conn_rate_limit: 60
 vps_auto_update_time: "04:00"
 vps_auto_reboot: true
 
+# --- Monitoring ------------------------------------------------------------
+# node_exporter nur auf 10.200.0.1 (Tunnel), Abfrage durch den edge-Peer.
+# Prometheus-Job: vps-node-exporter (gitops/apps/monitoring.yaml).
+node_exporter_port: 9100
+node_exporter_textfile_dir: /var/lib/node_exporter/textfile_collector
+
 # --- Optional: Geo-Filter --------------------------------------------------
 # Leer = aus. Beispiel: ["de", "at", "ch"] (ISO-Codes, Listen von ipdeny.com,
 # woechentlich per systemd-Timer aktualisiert). Wirkt NUR auf:

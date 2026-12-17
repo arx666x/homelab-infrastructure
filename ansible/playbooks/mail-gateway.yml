@@ -296,6 +296,122 @@
         - haproxy
         - fail2ban
 
+    # --- Monitoring ----------------------------------------------------------
+    # node_exporter lauscht NUR auf der Tunnel-Adresse 10.200.0.1; nftables
+    # laesst nur den edge-Peer (10.200.0.3) an den Port. Prometheus erreicht ihn
+    # ueber den edge-gateway-Pod (HAProxy-Frontend :9100, Service
+    # edge/vps-node-exporter). Debian-Paket statt Release-Binary: kommt so mit
+    # den Auto-Updates mit.
+    # Textfile-Metriken: os-update-check.sh (import_playbook am Ende dieser
+    # Datei) und WireGuard-Handshakes (unten).
+    - name: node_exporter installieren (Debian-Paket, ohne Zusatz-Collectors)
+      ansible.builtin.apt:
+        name: prometheus-node-exporter
+        state: present
+        install_recommends: false
+
+    - name: Verzeichnisse fuer Textfile-Metriken und node_exporter-Drop-in anlegen
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ node_exporter_textfile_dir }}"
+        - /etc/systemd/system/prometheus-node-exporter.service.d
+
+    - name: node_exporter nur an der Tunnel-Adresse lauschen lassen
+      ansible.builtin.copy:
+        dest: /etc/default/prometheus-node-exporter
+        mode: "0644"
+        content: |
+          # Verwaltet von ansible/playbooks/mail-gateway.yml
+          ARGS="--web.listen-address={{ wg_vps_address.split('/')[0] }}:{{ node_exporter_port }} --collector.textfile.directory={{ node_exporter_textfile_dir }} --collector.systemd --collector.systemd.unit-include=(haproxy|wg-quick@wg0|nftables|fail2ban|ssh|apt-daily-upgrade)\.service"
+      notify: Restart node_exporter
+
+    - name: node_exporter erst nach wg0 starten (Drop-in)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/prometheus-node-exporter.service.d/after-wg.conf
+        mode: "0644"
+        content: |
+          # Verwaltet von ansible/playbooks/mail-gateway.yml
+          # Bind auf 10.200.0.1 klappt erst, wenn wg0 die Adresse hat.
+          [Unit]
+          Wants=wg-quick@{{ wg_interface }}.service
+          After=wg-quick@{{ wg_interface }}.service
+          [Service]
+          Restart=always
+          RestartSec=10
+      notify: Restart node_exporter
+
+    - name: WireGuard-Metrik-Skript installieren
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/wireguard-metrics.sh
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Verwaltet von ansible/playbooks/mail-gateway.yml
+          # Schreibt Handshake-Zeitpunkt und Bytes je Peer als Textfile-Metriken.
+          set -euo pipefail
+          OUT="{{ node_exporter_textfile_dir }}/wireguard.prom"
+          TMP=$(mktemp "${OUT}.XXXXXX")
+          {
+            echo "# HELP wireguard_latest_handshake_seconds Unix time of the last handshake per peer (0 = never)"
+            echo "# TYPE wireguard_latest_handshake_seconds gauge"
+            echo "# HELP wireguard_received_bytes_total Bytes received from the peer"
+            echo "# TYPE wireguard_received_bytes_total counter"
+            echo "# HELP wireguard_sent_bytes_total Bytes sent to the peer"
+            echo "# TYPE wireguard_sent_bytes_total counter"
+            wg show {{ wg_interface }} dump | tail -n +2 | while IFS=$'\t' read -r pub _psk _ep _allowed hs rx tx _ka; do
+              case "$pub" in
+                "{{ wg_peer_stalwart_pubkey }}") peer=stalwart ;;
+                "{{ wg_peer_edge_pubkey }}") peer=edge ;;
+                *) peer=unknown ;;
+              esac
+              echo "wireguard_latest_handshake_seconds{interface=\"{{ wg_interface }}\",peer=\"${peer}\"} ${hs}"
+              echo "wireguard_received_bytes_total{interface=\"{{ wg_interface }}\",peer=\"${peer}\"} ${rx}"
+              echo "wireguard_sent_bytes_total{interface=\"{{ wg_interface }}\",peer=\"${peer}\"} ${tx}"
+            done
+          } > "$TMP"
+          chmod 644 "$TMP"
+          mv "$TMP" "$OUT"
+
+    - name: WireGuard-Metrik systemd-Units installieren
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: wireguard-metrics.service
+          content: |
+            [Unit]
+            Description=WireGuard-Handshake-Metriken fuer node_exporter
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/wireguard-metrics.sh
+        - name: wireguard-metrics.timer
+          content: |
+            [Unit]
+            Description=WireGuard-Handshake-Metriken jede Minute
+            [Timer]
+            OnBootSec=1min
+            OnUnitActiveSec=1min
+            AccuracySec=10s
+            [Install]
+            WantedBy=timers.target
+      register: wg_metrics_units
+
+    - name: node_exporter und WireGuard-Metrik-Timer aktivieren
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - prometheus-node-exporter
+        - wireguard-metrics.timer
+      # im --check-Lauf existieren Paket/Units noch nicht
+      ignore_errors: "{{ ansible_check_mode }}"
+
   post_tasks:
     - name: Handler jetzt ausfuehren (fuer die Checks unten)
       ansible.builtin.meta: flush_handlers
@@ -338,3 +454,17 @@
       ansible.builtin.systemd:
         name: fail2ban
         state: restarted
+
+    - name: Restart node_exporter
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        state: restarted
+        daemon_reload: true
+      ignore_errors: "{{ ansible_check_mode }}"
+
+# OS-Update-Metriken (os_updates.prom) - dasselbe Skript wie auf den Nodes,
+# damit OSRebootRequired / OSAutoUpgradeStale / -Failed auch fuer den VPS gelten.
+- name: OS-Update-Check auf dem VPS
+  ansible.builtin.import_playbook: os-update-check.yml
+  vars:
+    update_check_hosts: mail_gateway

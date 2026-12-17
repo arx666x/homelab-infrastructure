@@ -29,7 +29,8 @@
 #   ansible-playbook -i inventory/hosts.ini playbooks/os-update-check.yml --tags remove
 
 - name: Deploy OS update check to k3s + DNS nodes
-  hosts: k3s_cluster:dns
+  # mail-gateway.yml importiert dieses Playbook mit update_check_hosts=mail_gateway
+  hosts: "{{ update_check_hosts | default('k3s_cluster:dns') }}"
   become: true
   gather_facts: false
 

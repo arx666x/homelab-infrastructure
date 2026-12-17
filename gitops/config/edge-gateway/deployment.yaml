@@ -71,6 +71,8 @@ spec:
           ports:
             - name: ext
               containerPort: 8444
+            - name: vps-metrics
+              containerPort: 9100
           securityContext:
             runAsNonRoot: true
             # Image-User "haproxy" ist nicht numerisch -> kubelet kann

@@ -16,6 +16,10 @@ table inet mailgw {
         tcp dport 22 accept
         tcp dport { 25, 443, 465, 587, 993 } accept
         udp dport {{ wg_port }} accept
+
+        # Monitoring: node_exporter nur fuer den edge-Peer durch den Tunnel
+        # (Prometheus -> edge-gateway-HAProxy :9100 -> 10.200.0.1:9100).
+        iifname "wg0" ip saddr {{ wg_peer_edge_ip }} tcp dport {{ node_exporter_port }} accept
     }
 
     chain forward {

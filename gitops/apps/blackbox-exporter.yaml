@@ -90,6 +90,112 @@ spec:
                 fail_if_body_not_matches_regexp:
                   - '"entity_id":\s*"sun\.sun"'
 
+            # --- Externer Zugriff ueber den Hetzner-VPS ------------------------
+            # Ende-zu-Ende wie ein Nutzer unterwegs: Cluster -> Internet -> VPS
+            # (HAProxy/SNI) -> WireGuard -> edge-gateway/Stalwart -> Dienst.
+            # vault/cloud/mta-sts zeigen intern per Pi-hole direkt auf Traefik,
+            # deshalb Ziel = VPS-IP mit Host-Header + SNI. mail zeigt ueberall
+            # auf den VPS. Alerts: Gruppe "external-access" in monitoring.yaml.
+            # Doku: docs/mail-cloud-gateway.md 6.2
+            ext_vault:
+              prober: http
+              timeout: 10s
+              http:
+                preferred_ip_protocol: ip4
+                headers:
+                  Host: vault.reckeweg.io
+                tls_config:
+                  server_name: vault.reckeweg.io
+                valid_status_codes: [200]
+                no_follow_redirects: true
+            ext_cloud:
+              prober: http
+              timeout: 10s
+              http:
+                preferred_ip_protocol: ip4
+                headers:
+                  Host: cloud.reckeweg.io
+                tls_config:
+                  server_name: cloud.reckeweg.io
+                valid_status_codes: [200]
+                no_follow_redirects: true
+                fail_if_body_not_matches_regexp:
+                  - '"maintenance":\s*false'
+            ext_mta_sts:
+              prober: http
+              timeout: 10s
+              http:
+                preferred_ip_protocol: ip4
+                headers:
+                  Host: mta-sts.reckeweg.io
+                tls_config:
+                  server_name: mta-sts.reckeweg.io
+                valid_status_codes: [200]
+                no_follow_redirects: true
+                fail_if_body_not_matches_regexp:
+                  - 'version: STSv1'
+            # CalDAV-Einstieg: Stalwart leitet mit 307 auf /dav/cal weiter.
+            ext_mail_dav:
+              prober: http
+              timeout: 10s
+              http:
+                preferred_ip_protocol: ip4
+                valid_status_codes: [307, 308]
+                no_follow_redirects: true
+            # Negativtest: argocd darf am VPS NICHT durchkommen (SNI-Allowlist).
+            # probe_success == 1 heisst hier "Filter offen" -> Alert.
+            ext_sni_blocked:
+              prober: http
+              timeout: 10s
+              http:
+                preferred_ip_protocol: ip4
+                headers:
+                  Host: argocd.reckeweg.io
+                tls_config:
+                  server_name: argocd.reckeweg.io
+                no_follow_redirects: true
+                valid_status_codes: [200, 301, 302, 303, 307, 308, 401, 403, 404]
+            ext_imaps:
+              prober: tcp
+              timeout: 10s
+              tcp:
+                preferred_ip_protocol: ip4
+                tls: true
+                tls_config:
+                  server_name: mail.reckeweg.io
+                query_response:
+                  - expect: '^\* OK'
+                  - send: 'a1 LOGOUT'
+            ext_smtps:
+              prober: tcp
+              timeout: 10s
+              tcp:
+                preferred_ip_protocol: ip4
+                tls: true
+                tls_config:
+                  server_name: mail.reckeweg.io
+                query_response:
+                  - expect: '^220'
+                  - send: 'QUIT'
+            # Port 25 (Empfang fremder Mailserver) und 587 mit STARTTLS.
+            ext_smtp_starttls:
+              prober: tcp
+              timeout: 15s
+              tcp:
+                preferred_ip_protocol: ip4
+                tls_config:
+                  server_name: mail.reckeweg.io
+                query_response:
+                  - expect: '^220'
+                  - send: 'EHLO probe.reckeweg.io'
+                  - expect: '^250[ -]STARTTLS'
+                  - send: 'STARTTLS'
+                  - expect: '^220'
+                  - starttls: true
+                  - send: 'EHLO probe.reckeweg.io'
+                  - expect: '^250 '
+                  - send: 'QUIT'
+
         # Long-Lived Access Token fuer die HA-Probes (SealedSecret
         # gitops/config/monitoring/sealed-homeassistant-probe-token.yaml)
         extraSecretMounts:
@@ -146,6 +252,63 @@ spec:
               labels:
                 release: kube-prometheus-stack
                 service: homeassistant
+            # Externer Zugriff ueber den Hetzner-VPS (167.235.146.134)
+            - name: ext-vault
+              url: https://167.235.146.134/alive
+              module: ext_vault
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-cloud
+              url: https://167.235.146.134/status.php
+              module: ext_cloud
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-mta-sts
+              url: https://167.235.146.134/.well-known/mta-sts.txt
+              module: ext_mta_sts
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-mail-dav
+              url: https://mail.reckeweg.io/.well-known/caldav
+              module: ext_mail_dav
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-imaps
+              url: mail.reckeweg.io:993
+              module: ext_imaps
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-smtps
+              url: mail.reckeweg.io:465
+              module: ext_smtps
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-submission
+              url: mail.reckeweg.io:587
+              module: ext_smtp_starttls
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-smtp
+              url: mail.reckeweg.io:25
+              module: ext_smtp_starttls
+              interval: 120s
+              labels:
+                release: kube-prometheus-stack
+                service: external-access
+            - name: ext-sni-blocked
+              url: https://167.235.146.134/
+              module: ext_sni_blocked
+              interval: 300s
+              labels:
+                release: kube-prometheus-stack
+                service: external-access-negative
   destination:
     server: https://kubernetes.default.svc
     namespace: monitoring

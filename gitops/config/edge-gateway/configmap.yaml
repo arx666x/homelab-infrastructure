@@ -54,3 +54,16 @@ data:
 
     backend bk_traefik
         server traefik traefik-ext.traefik.svc.cluster.local:8444 send-proxy-v2 resolvers k8s init-addr last,libc,none
+
+    # Monitoring: Prometheus -> Service edge/vps-node-exporter :9100 -> durch
+    # den Tunnel an den node_exporter des VPS (lauscht nur auf 10.200.0.1,
+    # VPS-nftables erlaubt nur 10.200.0.3). Kein PROXY-Header, reines HTTP.
+    # NetworkPolicy allow-prometheus-vps-metrics laesst nur Prometheus an :9100.
+    frontend ft_vps_metrics
+        bind :9100
+        timeout client 30s
+        default_backend bk_vps_node_exporter
+
+    backend bk_vps_node_exporter
+        timeout server 30s
+        server vps 10.200.0.1:9100
