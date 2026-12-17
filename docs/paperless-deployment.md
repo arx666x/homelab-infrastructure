@@ -78,11 +78,42 @@ Longhorn-StorageClass an (LUKS, `encrypted: "true"`). Das geht nur bei der Neuan
    curl -sI https://paperless.reckeweg.io/
    ```
 
-5. **In der Weboberfläche:**
-   - Benutzer für deine Frau anlegen, dazu eine Gruppe `Familie` mit Ansichts- und Bearbeitungsrechten für alle.
-     Unter *Einstellungen → Berechtigungen* als Standard-Berechtigung neuer Dokumente die Gruppe `Familie` setzen,
-     sonst sieht jeder nur die eigenen Uploads.
-   - *Mein Profil → API-Token erzeugen* (für die Mac-Skripte, siehe 5.).
+5. **In der Weboberfläche:** Benutzer, Gruppe und Rechte einrichten (siehe 3a), dann unter
+   *Mein Profil* einen API-Token für die Mac-Skripte erzeugen (siehe 5.).
+
+### 3a. Berechtigungen
+
+paperless kennt zwei Ebenen. **Globale Rechte** legen fest, welche Bereiche jemand benutzen darf. **Objektrechte**
+legen fest, welche einzelnen Dokumente und Tags jemand sieht: Besitzer plus „Ansehen“/„Bearbeiten“ für
+Benutzer oder Gruppen. Ein Objekt ohne Besitzer sehen alle.
+
+| Konto | Einstellung |
+|---|---|
+| Admin (aus dem Secret) | Superuser, nur für Notfälle |
+| Achim | Superuser (sieht alles, verwaltet Mail-Regeln und Workflows) **oder** normales Mitglied von `Familie` plus Mail/Workflow/Benutzer |
+| Susann | nur Mitglied von `Familie`, kein Superuser, kein Admin |
+
+Globale Rechte der Gruppe `Familie`:
+
+| Bereich | Rechte |
+|---|---|
+| Document, Tag, Correspondent, DocumentType, StoragePath, CustomField, Note, SavedView | Ansehen, Hinzufügen, Ändern, Löschen |
+| ShareLink | Ansehen, Hinzufügen, Löschen |
+| UISettings | Ansehen, Hinzufügen, Ändern (**Pflicht**, ohne „Ansehen“ funktioniert die Weboberfläche nicht) |
+| PaperlessTask | Ansehen, Ändern (sieht und quittiert den Status der eigenen Uploads) |
+| GlobalStatistics | Ansehen (Zahlen auf dem Dashboard) |
+| MailAccount, MailRule, Workflow, User, Group, AppConfig, SystemMonitoring | **nichts** (nur Achim) |
+
+Damit Dokumente bei allen landen, egal über welchen Weg sie kommen (Weboberfläche, App, Mail, Mac-Skript),
+gibt es **einen Workflow**:
+
+- *Workflows → Hinzufügen*, Name „Familie darf alles“
+- Auslöser: **Dokument hinzugefügt**, alle Quellen, kein Filter
+- Aktion: **Zuweisung** → *Bearbeitungsrechte erteilen: Gruppe `Familie`* (schließt Ansehen ein)
+
+Zusätzlich setzt jeder Benutzer unter *Einstellungen → Berechtigungen* als Standard „Bearbeiten: Gruppe Familie“.
+Das gilt für Tags, Korrespondenten usw., die man in der Weboberfläche neu anlegt. Das Import-Skript legt Tags und
+Korrespondenten **ohne Besitzer** an, die sehen also ohnehin alle.
 
 ## 4. Zugriff
 

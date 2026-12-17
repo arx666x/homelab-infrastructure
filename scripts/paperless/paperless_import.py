@@ -435,7 +435,10 @@ class Api:
         if items:
             oid = items[0]["id"]
         else:
-            oid = self.request("POST", f"/api/{kind}/", json.dumps({"name": name}).encode(),
+            # owner=null: fuer alle Benutzer sichtbar. Sonst gehoert der Tag dem
+            # Token-Besitzer und erscheint bei der Familie nur als "Private".
+            oid = self.request("POST", f"/api/{kind}/",
+                               json.dumps({"name": name, "owner": None}).encode(),
                                "application/json")["id"]
             print(f"    + {kind[:-1]} angelegt: {name}")
         self.cache[key] = oid
