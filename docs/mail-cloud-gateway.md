@@ -617,18 +617,67 @@ am VPS oder Tunnel (Abschnitt 6).
 RocksDB-Snapshots aus Longhorn sind absturzkonsistent. Vor Stalwart-Upgrades zusätzlich kurz
 `kubectl scale deploy/stalwart -n mail --replicas=0`, Longhorn-Snapshot, wieder hochskalieren.
 
-### 6.2 Monitoring (offen)
+### 6.2 Monitoring
 
-Der VPS ist (noch) kein Prometheus-Ziel: Prometheus erreicht 10.200.0.1 nicht, der Tunnel endet in den
-beiden Pods. Optionen (Stand 2026-12-17, Empfehlung: 1 + 2 + 3):
+Seit 2026-12-17 (Commit `f257c09`). Alarme gehen wie alle anderen über Alertmanager nach Telegram,
+`critical` zusätzlich per Mail.
 
-| # | Option | Deckt ab | Aufwand |
-|---|---|---|---|
-| 1 | **Blackbox-Probes** aus dem Cluster (Exporter existiert) gegen die VPS-IP: `https://vault.reckeweg.io/alive`, `https://cloud.reckeweg.io`, TLS auf 993/465, TCP 25/587; dazu Zertifikats-Restlaufzeit | VPS weg, Tunnel weg, HAProxy/SNI kaputt, Backend kaputt, Zertifikat läuft ab – Ende-zu-Ende, wie ein Nutzer | klein (nur GitOps) |
-| 2 | **node_exporter auf dem VPS**, nur an `10.200.0.1:9100`, nftables erlaubt nur 10.200.0.3; edge-gateway-HAProxy bekommt ein internes Frontend → Service → Scrape. Textfile-Collector mit `os-update-check.sh` und `wg show latest-handshakes` | CPU/RAM/Disk, Reboot-Bedarf und Auto-Update-Status (bestehende Alerts `OSRebootRequired`, `OSAutoUpgradeStale/-Failed` greifen dann auch hier), Handshake-Alter je Peer | mittel (Playbook + edge-gateway + Scrape-Config) |
-| 3 | **Dead-Man's-Switch**: Alertmanager-`Watchdog` alle paar Minuten an einen externen Heartbeat-Dienst (z. B. healthchecks.io), der bei Ausbleiben per Mail/Telegram meldet | Heim-Internet, Cluster oder Alertmanager komplett weg – dann kann 1/2 nichts mehr melden | klein, externer Dienst |
-| 4 | Externer Uptime-Check (Uptime Kuma auf dem VPS oder SaaS wie UptimeRobot) | Erreichbarkeit aus echtem Internet statt Hairpin über die FritzBox | klein; Kuma auf dem VPS überwacht sich aber selbst nicht |
-| 5 | Hetzner-Console-Graphen | CPU/Disk/Netz-Verlauf | vorhanden, ohne Benachrichtigung |
+**1. Ende-zu-Ende-Probes** (`gitops/apps/blackbox-exporter.yaml`, Label `service="external-access"`): Der
+Blackbox-Exporter prüft aus dem Cluster über das Internet und den VPS – denselben Weg wie ein Nutzer
+unterwegs. `vault`, `cloud` und `mta-sts` zeigen intern per Pi-hole direkt auf Traefik, deshalb gehen diese
+Probes an die VPS-IP mit Host-Header und SNI.
+
+| Target | Prüft |
+|---|---|
+| `ext-vault` | `https://vault…/alive` → 200 |
+| `ext-cloud` | `https://cloud…/status.php` → 200 und `"maintenance": false` |
+| `ext-mta-sts` | MTA-STS-Policy erreichbar |
+| `ext-mail-dav` | `/.well-known/caldav` → 307 (Stalwart-HTTP über Traefik `websecure-ext`) |
+| `ext-imaps`, `ext-smtps` | TLS auf 993/465, Banner `* OK` bzw. `220` |
+| `ext-submission`, `ext-smtp` | 587 bzw. 25: EHLO → STARTTLS → EHLO (25 alle 2 min) |
+| `ext-sni-blocked` | **Negativtest:** SNI/Host `argocd` muss am VPS scheitern (`probe_success == 1` = Alarm) |
+
+Alle TLS-Probes liefern auch `probe_ssl_earliest_cert_expiry`.
+
+**2. VPS-Metriken durch den Tunnel** (`mail-gateway.yml`, `gitops/config/edge-gateway/`):
+
+```text
+Prometheus --> Service edge/vps-node-exporter:9100 --> edge-gateway-Pod (HAProxy ft_vps_metrics)
+           --> wg0 --> 10.200.0.1:9100 (node_exporter auf dem VPS)
+```
+
+- node_exporter aus dem Debian-Paket (kommt mit den Auto-Updates), lauscht **nur** auf `10.200.0.1`;
+  VPS-nftables erlaubt 9100 nur von `10.200.0.3`; NetworkPolicy `allow-prometheus-vps-metrics` lässt im
+  Cluster nur Prometheus an Port 9100 des edge-Pods (8444 bleibt für alle Pods zu).
+- Textfile-Metriken: `os_updates.prom` (dasselbe `os-update-check.yml`, per `import_playbook`) → die
+  Alerts `OSRebootRequired`, `OSUpdatesPending`, `OSAutoUpgradeStale/-Failed` gelten auch für den VPS
+  (`instance="mail-gateway"`); `wireguard.prom` (Timer jede Minute) mit `wireguard_latest_handshake_seconds{peer="stalwart|edge"}`.
+- systemd-Collector für haproxy, wg-quick@wg0, nftables, fail2ban, ssh.
+
+**3. Alerts** (Gruppe `external-access` in `gitops/apps/monitoring.yaml`):
+
+| Alert | Bedingung | Schwere |
+|---|---|---|
+| `ExternalAccessProbeFailed` | eine Probe 5 min rot | critical |
+| `ExternalAccessProbeMissing` | weniger als 8 Probes liefern Daten, 15 min | warning |
+| `ExternalAccessSniFilterOpen` | argocd über den VPS erreichbar, 10 min | critical |
+| `ExternalAccessCertExpiring` | Zertifikat < 14 Tage | warning |
+| `VPSNodeExporterDown` | Scrape scheitert 5 min | warning |
+| `VPSWireGuardHandshakeStale` | Handshake eines Peers > 5 min alt | critical |
+| `VPSServiceDown` | haproxy/wg-quick/nftables/fail2ban nicht aktiv | critical |
+| `VPSDiskSpaceLow` / `VPSMemoryLow` | < 15 % Disk / < 10 % RAM frei | warning |
+
+Lesart: alle `ext-*` rot **und** `VPSNodeExporterDown` → VPS oder edge-Tunnel weg. Nur Mail-Probes rot +
+Handshake `stalwart` alt → Stalwart-Tunnel. Einzelne Probe rot → Dienst im Cluster.
+
+**Noch offen: Dead-Man's-Switch.** Fällt das Heim-Internet oder der ganze Cluster aus, kann keiner dieser
+Alarme rausgehen. Plan: Alertmanager-`Watchdog` (feuert immer) per `webhook_configs` mit `url_file` minütlich
+an einen externen Heartbeat-Check (z. B. healthchecks.io), der bei Ausbleiben selbst per Mail meldet. Braucht
+ein Konto beim Anbieter und die Ping-URL als SealedSecret – erst dann die Route eintragen, sonst startet der
+Alertmanager-Pod mit fehlendem Secret nicht.
+
+**Weitere Optionen (nicht umgesetzt):** externer Uptime-Check (Uptime Kuma, UptimeRobot) für die Sicht aus
+dem echten Internet; Hetzner-Console-Graphen (ohne Benachrichtigung).
 
 ### 6.3 Geo-Filter einschalten (optional)
 
@@ -727,5 +776,5 @@ Gleiches Muster gilt, falls später auch Longhorn-Daten (Stalwart) auf das TrueN
 - [x] `linuxserver/wireguard` mit `Table = off`: Edge ok; im Stalwart-Pod ohne s6 gestartet (`adf93aa`), `ip rule` 100 → Tabelle 200 geprüft
 - [ ] OpenCloud: Rolle „User Light“ / E-Mail-Gastzugang mit eingebautem IDM
 - [x] Absenderadressen von Vaultwarden/ChromeIQ vs. SPF `-all` (5.7) – beide Gmail, unkritisch
-- [ ] Monitoring-Probes (6.2)
+- [x] Monitoring-Probes + VPS-Metriken (6.2, 2026-12-17); offen: Dead-Man's-Switch
 - [ ] OpenCloud Production-Releases ab April 2027 kostenpflichtig → Wechsel auf `opencloud-rolling` planen
