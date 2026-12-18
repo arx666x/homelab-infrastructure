@@ -384,6 +384,147 @@ def cmd_plan(args) -> None:
 # --------------------------------------------------------------------------
 # API
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Tag-Bereinigung
+# --------------------------------------------------------------------------
+MONTH_NAMES_DE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
+                  "September", "Oktober", "November", "Dezember"]
+# Personen-Namen werden aus zusammengesetzten Tags herausgeloest
+# ("Gehaltsabrechnungen Achim" -> "Gehaltsabrechnungen" + "Achim").
+PERSONS = ["Achim", "Susann", "Patrick", "Chris", "Lisa"]
+TAGMAP_FIELDS = ["alt", "anzahl", "rest_import", "neu", "regel"]
+
+RE_MONTH_TAG = re.compile(
+    rf"^\s*(?:\d{{1,2}}\s*[-.]?\s*)?({MONTH_RE})\.?(?:\s*[-/]\s*({MONTH_RE})\.?)?\s*$", re.I)
+RE_TAX_TAG = re.compile(r"^Steuer\s+((?:19|20)\d{2})$", re.I)
+RE_YEAR_PREFIX = re.compile(r"^(?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?(?:\s*-\s*|\s+)(.*[A-Za-zÄÖÜäöüß].*)$")
+
+
+def suggest_tag(name: str) -> tuple[list[str], str]:
+    """Vorschlag fuer einen alten Tag: (neue Tags, Regel). [] = Tag entfernen."""
+    n = name.strip()
+    if m := RE_MONTH_TAG.match(n):
+        a = MONTHS[m.group(1).lower()]
+        b = MONTHS[m.group(2).lower()] if m.group(2) else a
+        months = [MONTH_NAMES_DE[i - 1] for i in range(a, (b if b >= a else a) + 1)]
+        return months, "monat"
+    if m := RE_TAX_TAG.match(n):
+        return ["Steuer", f"Steuerjahr {m.group(1)}"], "steuerjahr"
+    if re.fullmatch(r"[\d\s.\-]*", n):
+        return [], "nur zahlen"
+    found, rest = [], n
+    for person in PERSONS:
+        rx = re.compile(rf"(?:^|[\s\-_+&]+){person}(?=$|[\s\-_+&]+)", re.I)
+        if rx.search(rest) and rest.casefold() != person.casefold():
+            found.append(person)
+            rest = rx.sub(" ", rest)
+    if found:
+        rest = _clean(re.sub(r"^[\s+&\-]+|[\s+&\-]+$", "", rest))
+        return ([rest] if rest else []) + found, "person"
+    if m := RE_YEAR_PREFIX.match(n):
+        return [_clean(m.group(1))], "jahr-praefix"
+    return [n], ""
+
+
+def unify_case(rows: list[dict]) -> None:
+    """Vorschlaege, die sich nur in Gross/Klein unterscheiden, auf die
+    haeufigste Schreibweise ziehen ("UNterlagen" -> "Unterlagen")."""
+    weight = collections.Counter()
+    for r in rows:
+        for t in r["neu"].split(" | "):
+            if t:
+                weight[t] += int(r["anzahl"] or 0) + int(r["rest_import"] or 0)
+    best = {}
+    for t in weight:
+        k = t.casefold()
+
+        def score(x):  # Tippfehler wie "UNterlagen" nie bevorzugen
+            return (not re.match(r"^[A-ZÄÖÜ]{2}[a-zäöüß]", x), weight[x], x)
+        if k not in best or score(t) > score(best[k]):
+            best[k] = t
+    for r in rows:
+        new = []
+        for t in (x for x in r["neu"].split(" | ") if x):
+            b = best[t.casefold()]
+            if b not in new:
+                new.append(b)
+        if " | ".join(new) != r["neu"]:
+            r["neu"] = " | ".join(new)
+            r["regel"] = (r["regel"] + "+schreibweise").lstrip("+")
+
+
+def load_tagmap(path: str | None) -> dict[str, list[str]]:
+    if not path:
+        return {}
+    with Path(path).expanduser().open(encoding="utf-8-sig") as fh:
+        return {r["alt"]: [t.strip() for t in r["neu"].split("|") if t.strip()]
+                for r in csv.DictReader(fh, delimiter=";")}
+
+
+def map_tags(tags: list[str], tagmap: dict[str, list[str]]) -> list[str]:
+    out = []
+    for t in tags:
+        for n in tagmap.get(t, [t]):
+            if n not in out:
+                out.append(n)
+    return out
+
+
+def cmd_tags_export(args) -> None:
+    api = Api(args.url, get_token())
+    counts = {t["name"]: t.get("document_count", 0) for t in api.paged("/api/tags/")}
+    rest = collections.Counter()
+    if args.plan:
+        done = load_state(state_path(Path(args.plan).expanduser(), None))
+        with Path(args.plan).expanduser().open(encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh, delimiter=";"):
+                if r["aktion"] == "upload" and r["pfad"] not in done:
+                    rest.update(t for t in r["tags"].split(" | ") if t)
+    rows = []
+    for name in sorted(set(counts) | set(rest), key=str.casefold):
+        new, rule = suggest_tag(name)
+        rows.append(dict(alt=name, anzahl=counts.get(name, 0), rest_import=rest.get(name, 0),
+                         neu=" | ".join(new), regel=rule))
+    unify_case(rows)
+    out = Path(args.out).expanduser()
+    with out.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=TAGMAP_FIELDS, delimiter=";")
+        w.writeheader()
+        w.writerows(rows)
+    changed = [r for r in rows if r["neu"] != r["alt"]]
+    print(f"{len(rows)} Tags, {len(changed)} mit Aenderungsvorschlag -> {out}")
+    for rule, n in collections.Counter(r["regel"] for r in changed).most_common():
+        print(f"  {n:4d}  {rule}")
+    print("\nSpalte 'neu': mehrere Tags mit | trennen, leer = Tag entfernen, "
+          "unveraendert = bleibt. Danach: tags apply")
+
+
+def cmd_tags_apply(args) -> None:
+    tagmap = load_tagmap(args.map)
+    api = Api(args.url, get_token())
+    existing = {t["name"]: t for t in api.paged("/api/tags/")}
+    changes = [(old, new) for old, new in tagmap.items() if new != [old] and old in existing]
+    print(f"{len(changes)} Tags werden umgestellt.")
+    for old, new in changes:
+        tid = existing[old]["id"]
+        docs = [d["id"] for d in api.paged("/api/documents/", tags__id__all=tid, fields="id")]
+        print(f"  {old!r:45} -> {new or '(entfernen)'}  ({len(docs)} Dok.)")
+        if args.dry_run:
+            continue
+        add = [api.ensure("tags", n) for n in new if n != old]
+        for i in range(0, len(docs), 500):
+            api.post_json("/api/documents/bulk_edit/", {
+                "documents": docs[i:i + 500], "method": "modify_tags",
+                "parameters": {"add_tags": add, "remove_tags": [tid]}})
+        if old not in new:
+            # Tag selbst loeschen (entfernt ihn auch von evtl. Nachzueglern)
+            while api.open_tasks() > 0:
+                time.sleep(5)
+            api.request("DELETE", f"/api/tags/{tid}/")
+    if args.dry_run:
+        print("\n(Probelauf - nichts geaendert)")
+
+
 def get_token() -> str:
     if tok := os.environ.get("PAPERLESS_TOKEN"):
         return tok
@@ -435,7 +576,9 @@ class Api:
         res = self.get(f"/api/{kind}/", name__iexact=name)
         items = res["results"] if isinstance(res, dict) else res
         if items:
-            oid = items[0]["id"]
+            # "UNterlagen" und "Unterlagen" koennen nebeneinander existieren
+            exact = [i for i in items if i["name"] == name]
+            oid = (exact or items)[0]["id"]
         else:
             # owner=null: fuer alle Benutzer sichtbar. Sonst gehoert der Tag dem
             # Token-Besitzer und erscheint bei der Familie nur als "Private".
@@ -445,6 +588,20 @@ class Api:
             print(f"    + {kind[:-1]} angelegt: {name}")
         self.cache[key] = oid
         return oid
+
+    def paged(self, path: str, **params):
+        params.setdefault("page_size", 250)
+        res = self.get(path, **params)
+        while True:
+            items = res["results"] if isinstance(res, dict) else res
+            yield from items
+            nxt = res.get("next") if isinstance(res, dict) else None
+            if not nxt:
+                return
+            res = self.request("GET", nxt)
+
+    def post_json(self, path: str, payload) -> object:
+        return self.request("POST", path, json.dumps(payload).encode(), "application/json")
 
     def open_tasks(self) -> int:
         res = self.get("/api/tasks/", is_complete="false", page_size=1)
@@ -498,6 +655,7 @@ def cmd_upload(args) -> None:
             print(f"  {r['datum'] or '----------'}  {r['korrespondent'][:20]:20}  {r['pfad']}")
         return
 
+    tagmap = load_tagmap(args.tagmap)
     api = Api(args.url, get_token())
     with st_path.open("a", encoding="utf-8") as state:
         for i, r in enumerate(todo, 1):
@@ -515,9 +673,8 @@ def cmd_upload(args) -> None:
                 fields.append(("created", r["datum"].strip()))
             if r["korrespondent"].strip():
                 fields.append(("correspondent", str(api.ensure("correspondents", r["korrespondent"].strip()))))
-            for tag in (t.strip() for t in r["tags"].split("|")):
-                if tag:
-                    fields.append(("tags", str(api.ensure("tags", tag))))
+            for tag in map_tags([t.strip() for t in r["tags"].split("|") if t.strip()], tagmap):
+                fields.append(("tags", str(api.ensure("tags", tag))))
             rec = {"pfad": r["pfad"], "jahr_hinweis": r["jahr_hinweis"], "datum": r["datum"],
                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
             for attempt in range(31):
@@ -665,12 +822,24 @@ def main() -> None:
     p.add_argument("--max-queue", type=int, default=8, help="max. offene paperless-Tasks")
     p.add_argument("--state", help="State-Datei (Default: <plan>.state.jsonl)")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--tagmap", help="Tag-Zuordnung aus 'tags export' (alt -> neu) anwenden")
     p.set_defaults(func=cmd_upload)
 
     p = sub.add_parser("status", help="Ergebnis der Uploads pruefen")
     p.add_argument("plan")
     p.add_argument("--state")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("tags", help="Tags bereinigen (export -> CSV pruefen -> apply)")
+    tsub = p.add_subparsers(dest="tagcmd", required=True)
+    t = tsub.add_parser("export", help="Tag-Zuordnung mit Vorschlaegen als CSV")
+    t.add_argument("--out", default="paperless-tagmap.csv")
+    t.add_argument("--plan", help="Import-Plan: Tags der noch offenen Uploads mit aufnehmen")
+    t.set_defaults(func=cmd_tags_export)
+    t = tsub.add_parser("apply", help="Zuordnung auf paperless anwenden")
+    t.add_argument("map")
+    t.add_argument("--dry-run", action="store_true")
+    t.set_defaults(func=cmd_tags_apply)
 
     p = sub.add_parser("inbox", help="Scan-Eingang hochladen (launchd)")
     p.add_argument("inbox")

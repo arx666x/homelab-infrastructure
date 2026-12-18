@@ -160,6 +160,31 @@ security add-generic-password -s paperless-api -a "$USER" -w
 Jeder Ordnername wird zum Tag, außer reinen Zahlen (Jahre, Monate). Dazu kommt `Altbestand`.
 `…/Abrechnungen/Gehaltsabrechnungen Achim/2026/x.pdf` → Tags `Abrechnungen`, `Gehaltsabrechnungen Achim`, `Altbestand`.
 
+### Tags bereinigen (nach dem Import)
+
+Ordnernamen ergeben zunächst zusammengesetzte Tags (`Gehaltsabrechnungen Achim`, `Steuer 2019`, `01 - Januar` /
+`01 Januar` / `07 - July` …). Bereinigung ohne Neuimport:
+
+```bash
+./scripts/paperless/paperless_import.py tags export --plan ~/paperless-plan.csv --out ~/paperless-tagmap.csv
+# CSV in Numbers prüfen: Spalte "neu" (mehrere mit |, leer = Tag entfernen)
+./scripts/paperless/paperless_import.py tags apply ~/paperless-tagmap.csv --dry-run
+./scripts/paperless/paperless_import.py tags apply ~/paperless-tagmap.csv
+```
+
+Vorschlagsregeln (Entscheidungen vom 18.12.):
+- Personen werden herausgelöst: `Gehaltsabrechnungen Achim` → `Gehaltsabrechnungen` + `Achim`
+  (Liste `PERSONS` im Skript).
+- Steuer: `Steuer 2019` → `Steuer` + `Steuerjahr 2019`. Das Steuerjahr kann vom Belegdatum abweichen.
+- Monate: alle Schreibweisen → `Januar` … `Dezember`; Bereiche (`01 Jan-Feb`) → beide Monate.
+- Jahres-Präfixe von Projekten fallen weg (`2022 - Bad` → `Bad`). Das Jahr steckt im Dokumentdatum.
+- Groß-/Kleinschreibungsvarianten werden vereinheitlicht (`UNterlagen` → `Unterlagen`).
+- `Altbestand` bleibt.
+
+Suche nach Zeitraum über das Dokumentdatum, z. B. `tag:rechnungen created:2026-01` (alle Rechnungen
+Januar 2026), oder mit Monats-Tag `tag:rechnungen,januar created:2026`.
+Für spätere Importe dieselbe Zuordnung direkt anwenden: `upload … --tagmap ~/paperless-tagmap.csv`.
+
 ### Steuerunterlagen
 
 `Steuer/Unterlagen/<Jahr>/…` enthält im Tresor Kopien von Dokumenten, deren Original anderswo liegt. In paperless
