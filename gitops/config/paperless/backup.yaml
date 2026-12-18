@@ -78,8 +78,14 @@ spec:
                 - |
                   set -euo pipefail
                   cd /usr/src/paperless/src
+                  # --skip-checks: paperless' Django-Systemcheck schreibt eine
+                  # Testdatei nach MEDIA_ROOT und faengt nur PermissionError ab -
+                  # auf dem bewusst read-only gemounteten Media-Volume (EROFS ->
+                  # OSError) bricht er sonst jeden manage.py-Aufruf ab
+                  # (erster Lauf 2026-12-18 fehlgeschlagen).
                   python3 manage.py document_exporter /usr/src/paperless/export \
-                    --delete --use-filename-format --no-thumbnail --no-progress-bar
+                    --delete --use-filename-format --no-thumbnail --no-progress-bar \
+                    --skip-checks
                   echo "Export fertig:"; du -sh /usr/src/paperless/export
               envFrom:
                 - configMapRef:
