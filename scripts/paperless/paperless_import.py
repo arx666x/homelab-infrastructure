@@ -518,8 +518,18 @@ def cmd_tags_apply(args) -> None:
                 "parameters": {"add_tags": add, "remove_tags": [tid]}})
         if old not in new:
             # Tag selbst loeschen (entfernt ihn auch von evtl. Nachzueglern)
-            while api.open_tasks() > 0:
-                time.sleep(5)
+            # Erst loeschen, wenn die eigenen Bulk-Edits durch sind (Tag haengt an
+            # keinem Dokument mehr). NICHT auf "alle offenen Tasks" warten: Tasks,
+            # die beim Neustart von Redis verloren gingen, bleiben fuer immer "pending".
+            deadline = time.time() + 300
+            while docs and time.time() < deadline:
+                if api.get(f"/api/tags/{tid}/").get("document_count", 0) == 0:
+                    break
+                time.sleep(3)
+            else:
+                if docs:
+                    print(f"    Hinweis: {old!r} haengt nach 5 min noch an Dokumenten - "
+                          f"wird trotzdem geloescht (neue Tags sind gesetzt)")
             api.request("DELETE", f"/api/tags/{tid}/")
     if args.dry_run:
         print("\n(Probelauf - nichts geaendert)")
@@ -604,7 +614,10 @@ class Api:
         return self.request("POST", path, json.dumps(payload).encode(), "application/json")
 
     def open_tasks(self) -> int:
-        res = self.get("/api/tasks/", is_complete="false", page_size=1)
+        # Nur Tasks der letzten 2 Stunden: verwaiste "pending"-Tasks (Redis-
+        # Neustart verliert die Warteschlange) wuerden sonst ewig blockieren.
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
+        res = self.get("/api/tasks/", is_complete="false", page_size=1, date_created_after=since)
         return res.get("count", 0) if isinstance(res, dict) else len(res)
 
     def upload(self, path: Path, fields: list[tuple[str, str]]) -> str:
