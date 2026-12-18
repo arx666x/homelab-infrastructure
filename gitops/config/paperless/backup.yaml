@@ -78,14 +78,8 @@ spec:
                 - |
                   set -euo pipefail
                   cd /usr/src/paperless/src
-                  # --skip-checks: paperless' Django-Systemcheck schreibt eine
-                  # Testdatei nach MEDIA_ROOT und faengt nur PermissionError ab -
-                  # auf dem bewusst read-only gemounteten Media-Volume (EROFS ->
-                  # OSError) bricht er sonst jeden manage.py-Aufruf ab
-                  # (erster Lauf 2026-12-18 fehlgeschlagen).
                   python3 manage.py document_exporter /usr/src/paperless/export \
-                    --delete --use-filename-format --no-thumbnail --no-progress-bar \
-                    --skip-checks
+                    --delete --use-filename-format --no-thumbnail --no-progress-bar
                   echo "Export fertig:"; du -sh /usr/src/paperless/export
               envFrom:
                 - configMapRef:
@@ -104,9 +98,13 @@ spec:
               volumeMounts:
                 - name: data
                   mountPath: /usr/src/paperless/data
+                # Bewusst NICHT readOnly: der Exporter laeuft komplett unter
+                # media_lock() (Datei MEDIA_ROOT/media.lock) und koordiniert
+                # sich darueber mit dem laufenden paperless-Consumer; ausserdem
+                # schreibt der Django-Pfad-Check eine Testdatei nach MEDIA_ROOT.
+                # Read-only liess den ersten Lauf (2026-12-18) mit EROFS scheitern.
                 - name: media
                   mountPath: /usr/src/paperless/media
-                  readOnly: true
                 - name: export
                   mountPath: /usr/src/paperless/export
               resources:
