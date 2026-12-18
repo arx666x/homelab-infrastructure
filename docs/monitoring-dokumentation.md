@@ -473,9 +473,10 @@ kubectl rollout status statefulset/alertmanager-kube-prometheus-stack-alertmanag
 ### Config-Validierung
 
 ```bash
-# Aktuelle Config anzeigen:
+# Aktuelle Config anzeigen (Image ist seit KPS 96.x distroless: keine Shell, kein cat,
+# aber amtool ist enthalten):
 kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 \
-  -c alertmanager -- cat /etc/alertmanager/config_out/alertmanager.env.yaml
+  -c alertmanager -- amtool config show --alertmanager.url=http://localhost:9093
 
 # Reconciliation-Status:
 kubectl describe alertmanager -n monitoring kube-prometheus-stack-alertmanager \

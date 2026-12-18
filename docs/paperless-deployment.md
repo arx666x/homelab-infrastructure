@@ -263,6 +263,20 @@ die schon im Tresor stehen, lehnt paperless als Duplikat ab (gleiche Prüfsumme)
 | pg_dump | DB | PVC `paperless-pgdump` (→ Longhorn) | nein |
 | **Offsite** | Export, versioniert (7 Tage / 5 Wochen / 24 Monate) | Hetzner Storage Box | **ja, restic AES-256** |
 
+**Stand 2026-12-18:** Der nächtliche Export läuft (Testlauf 3,9 GB in ~3,5 Min.), der Offsite-Schritt wird
+noch übersprungen, weil `paperless-offsite-secret` fehlt (siehe unten).
+
+> **Media-Volume muss im Backup-Job beschreibbar sein.** Der erste Lauf (2026-12-18 01:30) scheiterte, weil
+> `paperless-media` read-only eingehängt war: (1) paperless' Django-Pfadcheck legt vor jedem `manage.py`-Aufruf eine
+> Testdatei in `MEDIA_ROOT` an und fängt nur `PermissionError` ab, nicht `OSError` (EROFS); (2) der
+> `document_exporter` läuft komplett unter `media_lock()` (`MEDIA_ROOT/media.lock`) und koordiniert sich darüber
+> mit dem laufenden Consumer — ein Export ohne diesen Lock könnte einen halbfertigen Stand sichern. Seit Commit
+> `bf4b63c` ist Media im Job deshalb rw eingehängt; `--skip-checks` ist nicht nötig.
+>
+> Hinweis aus dem Log: „No passphrase was given, sensitive fields will be in plaintext" — der Export auf dem PVC
+> enthält sensible Felder (z.B. Mail-Konto-Passwörter) im Klartext. Offsite verschlüsselt restic ohnehin; wer das
+> auch im Cluster will, ergänzt `--passphrase` (Passwort dann zwingend mit dem restic-Passwort zusammen aufbewahren).
+
 ### Offsite einrichten (einmalig)
 
 1. Hetzner Storage Box bestellen (BX11, 1 TB). SSH-Support und externe Erreichbarkeit aktivieren. Empfohlen ist ein
