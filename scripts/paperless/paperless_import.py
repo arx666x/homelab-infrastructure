@@ -518,13 +518,30 @@ def cmd_upload(args) -> None:
             for tag in (t.strip() for t in r["tags"].split("|")):
                 if tag:
                     fields.append(("tags", str(api.ensure("tags", tag))))
-            task = api.upload(path, fields)
-            state.write(json.dumps({
-                "pfad": r["pfad"], "task_id": task, "jahr_hinweis": r["jahr_hinweis"],
-                "datum": r["datum"], "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "zeit": dt.datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False) + "\n")
+            rec = {"pfad": r["pfad"], "jahr_hinweis": r["jahr_hinweis"], "datum": r["datum"],
+                   "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for attempt in range(31):
+                try:
+                    rec["task_id"] = api.upload(path, fields)
+                    break
+                except RuntimeError as e:
+                    msg = str(e)
+                    # Datei selbst abgelehnt (z.B. falscher Dateityp hinter .pdf):
+                    # protokollieren, ueberspringen, beim naechsten Lauf nicht erneut
+                    if re.search(r"HTTP 4(?!01|03)\d\d", msg):
+                        rec.update(task_id="", abgelehnt=msg.split(": ", 1)[-1][:300])
+                        print(f"[{i}/{len(todo)}] ABGELEHNT: {r['pfad']}\n      {rec['abgelehnt']}")
+                        break
+                    # Netz/Server weg (Schlaf, VPN, Pod-Neustart): bis 30 min warten
+                    if attempt == 30:
+                        raise
+                    print(f"    {msg} - neuer Versuch in 60 s ({attempt + 1}/30)")
+                    time.sleep(60)
+            rec["zeit"] = dt.datetime.now().isoformat(timespec="seconds")
+            state.write(json.dumps(rec, ensure_ascii=False) + "\n")
             state.flush()
-            print(f"[{i}/{len(todo)}] {r['pfad']}")
+            if rec["task_id"]:
+                print(f"[{i}/{len(todo)}] {r['pfad']}")
     print(f"\nFertig. Ergebnis pruefen mit: {Path(sys.argv[0]).name} status {plan}")
 
 
@@ -537,18 +554,27 @@ def cmd_status(args) -> None:
     counts = collections.Counter()
     problems, year_mismatch = [], []
     for i, rec in enumerate(state.values(), 1):
+        if rec.get("abgelehnt"):
+            counts["beim Upload abgelehnt"] += 1
+            problems.append((rec["pfad"], rec["abgelehnt"]))
+            continue
         res = api.get("/api/tasks/", task_id=rec["task_id"])
         items = res["results"] if isinstance(res, dict) else res
         if not items:
             counts["unbekannt"] += 1
             continue
         t = items[0]
-        status = t.get("status", "?")
+        # 3.x: status klein ("success"/"failure"), Ergebnis in result_data,
+        # Dokument-IDs in related_document_ids; 2.x: GROSS, result, related_document
+        status = str(t.get("status", "?")).upper()
         counts[status] += 1
+        doc_ids = t.get("related_document_ids") or ([t["related_document"]] if t.get("related_document") else [])
         if status == "FAILURE":
-            problems.append((rec["pfad"], (t.get("result") or "")[:160]))
-        elif status == "SUCCESS" and rec.get("jahr_hinweis") and not rec.get("datum") and t.get("related_document"):
-            doc = api.get(f"/api/documents/{t['related_document']}/")
+            rd = t.get("result_data") or {}
+            msg = rd.get("error_message") if isinstance(rd, dict) else None
+            problems.append((rec["pfad"], (msg or t.get("result") or "")[:200]))
+        elif status == "SUCCESS" and rec.get("jahr_hinweis") and not rec.get("datum") and doc_ids:
+            doc = api.get(f"/api/documents/{doc_ids[0]}/")
             created = str(doc.get("created", ""))[:4]
             if created and created != rec["jahr_hinweis"]:
                 year_mismatch.append((rec["pfad"], doc["id"], doc.get("created")))
