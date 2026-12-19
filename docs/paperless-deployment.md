@@ -204,6 +204,24 @@ den alten Tag (`Tanken` → `Tanken | Auto`), bleibt er am Dokument und es werde
 zerlegten Umlauten aus macOS-Dateinamen (NFD, z. B. `03 - März`, doppeltes `Küche`) schlägt `export`
 mit Regel `unicode` zur Zusammenführung vor.
 
+### Korrespondenten bereinigen
+
+Aus Dateinamen (`Datum - Vendor - Titel`) entstehen viele Schein-Korrespondenten: Titelteile
+(`Abschlagszahlung 03`), Zusätze (`Telekom November`, `Taxi Flughafen Muc`) und Tippfehler (`Amazaon`).
+Gleicher Ablauf wie bei den Tags:
+
+```bash
+./scripts/paperless/paperless_import.py korr export --out ~/paperless-korrmap.csv
+# CSV prüfen: Spalte "neu" = Zielname, leer = Korrespondent entfernen
+./scripts/paperless/paperless_import.py korr apply ~/paperless-korrmap.csv --dry-run
+./scripts/paperless/paperless_import.py korr apply ~/paperless-korrmap.csv
+```
+
+Regeln: `alias` (feste Liste `CORR_ALIASES`, z. B. Bahn/DB → Deutsche Bahn), `zusatz` (Nummern, Monate,
+„Anschreiben“ … abschneiden), `präfix` (→ häufiger Korrespondent, mit dem der Name beginnt), `ähnlich`
+(Tippfehler; bei Gleichstand entscheidet, welche Schreibweise öfter im Dokumenttext steht), `unicode`
+(macOS-Umlaute), `kein absender` (Titel statt Absender). Ketten (A → B → C) löst `apply` auf.
+
 ### Steuerunterlagen
 
 `Steuer/Unterlagen/<Jahr>/…` enthält im Tresor Kopien von Dokumenten, deren Original anderswo liegt. In paperless

@@ -46,6 +46,7 @@ import argparse
 import collections
 import csv
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -545,6 +546,161 @@ def cmd_tags_apply(args) -> None:
         print("\n(Probelauf - nichts geaendert)")
 
 
+# --------------------------------------------------------------------------
+# Korrespondenten-Bereinigung
+# --------------------------------------------------------------------------
+CORRMAP_FIELDS = ["alt", "anzahl", "neu", "regel"]
+# Feste Zuordnungen (Schluessel per _corr_key verglichen)
+CORR_ALIASES = {
+    "Deutsche Bahn": ["Bahn", "DB", "Deutsche Bahn Hamburg"],
+    "Telekom": ["Deutsche Telekom", "Telkom"],
+    "Amazon": ["Amazon.de", "Amazaon", "Amayon"],
+    "Ergo": ["Ergo KV214026398"],
+    "Deutsche Rentenversicherung": ["DRV", "DRV Bund", "Rente", "Rente Achim", "Rentenauskunft"],
+    "Familienkasse": ["Familienkasse NRW", "Familienkasse Nordrhein-Westfalen"],
+    "Bundesagentur für Arbeit": ["Bundesagentur", "Arbeitsamt", "Arbeitsamt Neuss"],
+    "Uber": ["Über"],
+}
+CORR_ALIAS_PREFIX = {"KV214026398": "Ergo"}   # Ergo-Vertragsnummer
+CORR_KEEP = {"Design 3000", "Bike24", "Kab24"}  # Zahlen gehoeren zum Namen
+# Woerter, die auf einen Titel statt einen Absender hindeuten -> Korrespondent entfernen
+RE_CORR_NONSENSE = re.compile(
+    r"^(?:\d[\d.\s-]*$|abschlagszahlung|agbs?$|angebot|anschreiben|antrag|antwort|archive?$|"
+    r"arbeitsunfähig|bescheinigung|bestätigung|bestellübersicht|einschreiben$|email|fax$|"
+    r"fachunternehmer|fahrzeugschein|gehaltsabrechnung|grundbuchauszug|leasingvertrag|lieferschein|"
+    r"lohnsteuerbescheini|meldung|nachhaken|online anhörung|personalausweis|rechnung|rezept$|"
+    r"rückmeldung|rücksendung|schadensmeldung|schluss-rechnung|strafzettel|übergabeprotokoll|"
+    r"umbuchung|using the phish|voucher|mietvertrag|tanken$|parken$|garage$|mobilfunk$|hotel$|"
+    r"macbook|solar ?panel|susann abstand|stappens? |kv\d{6,}|inv usa|lh webitr|"
+    r"\d{3} leasing)", re.I)
+RE_CORR_SUFFIX = re.compile(
+    r"\s+(?:\(.*\)|(?:nr\.?\s*)?[\d.\s/-]{4,}|anschreiben|nachtrag|nachfrage|storno|rechnung|"
+    r"januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|"
+    r"q[1-4]|versicherungsschein|ihre bestellung)$|(?:\\.de|\\.com|\\.ch|-24)$", re.I)
+
+
+def suggest_correspondents(counts: dict[str, int], score=None) -> list[dict]:
+    """score(name) -> Zahl der Dokumente, deren Text den Namen enthaelt; entscheidet
+    bei gleich haeufigen Tippvarianten, welche Schreibweise richtig ist."""
+    names = sorted(counts, key=lambda n: (-counts[n], n.casefold()))
+    rank = {n: i for i, n in enumerate(names)}
+    key = {_corr_key(n): n for n in reversed(names)}          # haeufigste Schreibweise je Schluessel
+    alias = {_corr_key(a): t for t, al in CORR_ALIASES.items() for a in al}
+    sane = [n for n in names if not RE_CORR_NONSENSE.match(n)]
+    big = [n for n in sane if counts[n] >= 3]
+    digits = lambda x: re.sub(r"\D", "", x)
+
+    def target(base: str, orig: str) -> tuple[str, str]:
+        k = _corr_key(base)
+        if k in alias:
+            return alias[k], "alias"
+        if any(k.startswith(_corr_key(p)) for p in CORR_ALIAS_PREFIX):
+            return next(t for p, t in CORR_ALIAS_PREFIX.items() if k.startswith(_corr_key(p))), "alias"
+        if k in key and key[k] != orig:
+            return key[k], "schreibweise" if base == orig else "zusatz"
+        # "Taxi Flughafen Muc" -> "Taxi", "VHV Frau Fuhrmann" -> "VHV"
+        pre = [b for b in big if b != orig and len(b) >= 3
+               and base.casefold().startswith(b.casefold() + " ")]
+        if pre and counts[orig] < counts[max(pre, key=len)]:
+            return max(pre, key=len), "präfix"
+        if base != orig:
+            return base, "zusatz"
+        # Tippfehler: nur gegen haeufigere (oder gleich haeufige, alphabetisch fruehere) Namen,
+        # Ziffern muessen gleich sein (KR-AR1993 != KR-AR1995)
+        cands = [c for c in sane if rank[c] < rank[orig] and digits(c) == digits(orig)]
+        m = difflib.get_close_matches(orig, cands, n=1, cutoff=0.86)
+        if m:
+            return m[0], "ähnlich"
+        return orig, ""
+
+    rows = []
+    for n in names:
+        if any(_corr_key(n).startswith(_corr_key(p)) for p in CORR_ALIAS_PREFIX):
+            new, rule = target(n, n)
+        elif RE_CORR_NONSENSE.match(n):
+            new, rule = "", "kein absender"
+        else:
+            base = n
+            if n not in CORR_KEEP:
+                while (m := RE_CORR_SUFFIX.search(base)) and m.start() > 0:
+                    base = base[:m.start()]
+            new, rule = target(base, n)
+        if new and nfc(new) != new:
+            new = nfc(new)
+        if new == nfc(n) and new != n:
+            rule = "unicode"   # zerlegte Umlaute aus macOS-Dateinamen
+        rows.append(dict(alt=n, anzahl=counts[n], neu=new, regel=rule))
+    if score:
+        byname = {r["alt"]: r for r in rows}
+        for r in rows:
+            t = byname.get(r["neu"])
+            if r["regel"] == "ähnlich" and t and t["anzahl"] == r["anzahl"] and t["neu"] == t["alt"] \
+                    and score(r["alt"]) > score(t["alt"]):
+                t["neu"], t["regel"] = r["alt"], "ähnlich"
+                r["neu"], r["regel"] = r["alt"], ""
+    return rows
+
+
+def cmd_corr_export(args) -> None:
+    api = Api(args.url, get_token())
+    counts = {c["name"]: c.get("document_count", 0) for c in api.paged("/api/correspondents/")}
+    def score(name: str) -> int:
+        try:
+            q = '"' + name.replace('"', "") + '"'
+            return api.get("/api/documents/", query=q, page_size=1, fields="id").get("count", 0)
+        except RuntimeError:
+            return 0
+    rows = suggest_correspondents(counts, score)
+    out = Path(args.out).expanduser()
+    with out.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=CORRMAP_FIELDS, delimiter=";")
+        w.writeheader()
+        w.writerows(rows)
+    changed = [r for r in rows if r["neu"] != r["alt"]]
+    print(f"{len(rows)} Korrespondenten, {len(changed)} mit Aenderungsvorschlag -> {out}")
+    for rule, n in collections.Counter(r["regel"] for r in changed).most_common():
+        print(f"  {n:4d}  {rule}")
+    print("\nSpalte 'neu': Zielname (wird bei Bedarf angelegt), leer = Korrespondent vom Dokument "
+          "entfernen, unveraendert = bleibt. Danach: korr apply")
+
+
+def cmd_corr_apply(args) -> None:
+    with Path(args.map).expanduser().open(encoding="utf-8-sig") as fh:
+        cmap = {r["alt"]: nfc(r["neu"].strip()) for r in csv.DictReader(fh, delimiter=";")}
+
+    def resolve(n: str) -> str:  # Ketten aufloesen: A -> B, B -> C
+        for _ in range(10):
+            nxt = cmap.get(n, n)
+            if nxt == n or not nxt:
+                return nxt
+            n = nxt
+        return n
+
+    api = Api(args.url, get_token())
+    existing = {c["name"]: c for c in api.paged("/api/correspondents/")}
+    changes = [(o, resolve(o)) for o in cmap if o in existing and resolve(o) != o]
+    print(f"{len(changes)} Korrespondenten werden umgestellt.")
+    for old, new in changes:
+        cid = existing[old]["id"]
+        docs = [d["id"] for d in api.paged("/api/documents/", correspondent__id=cid, fields="id")]
+        print(f"  {old!r:45} -> {new or '(entfernen)'}  ({len(docs)} Dok.)")
+        if args.dry_run:
+            continue
+        target = api.ensure("correspondents", new) if new else None
+        for i in range(0, len(docs), 500):
+            api.post_json("/api/documents/bulk_edit/", {
+                "documents": docs[i:i + 500], "method": "set_correspondent",
+                "parameters": {"correspondent": target}})
+        deadline = time.time() + 300
+        while docs and time.time() < deadline:
+            if api.get(f"/api/correspondents/{cid}/").get("document_count", 0) == 0:
+                break
+            time.sleep(3)
+        api.request("DELETE", f"/api/correspondents/{cid}/")
+    if args.dry_run:
+        print("\n(Probelauf - nichts geaendert)")
+
+
 def get_token() -> str:
     if tok := os.environ.get("PAPERLESS_TOKEN"):
         return tok
@@ -863,6 +1019,16 @@ def main() -> None:
     t.add_argument("map")
     t.add_argument("--dry-run", action="store_true")
     t.set_defaults(func=cmd_tags_apply)
+
+    p = sub.add_parser("korr", help="Korrespondenten bereinigen (export -> CSV pruefen -> apply)")
+    ksub = p.add_subparsers(dest="korrcmd", required=True)
+    k = ksub.add_parser("export", help="Zuordnung mit Vorschlaegen als CSV")
+    k.add_argument("--out", default="paperless-korrmap.csv")
+    k.set_defaults(func=cmd_corr_export)
+    k = ksub.add_parser("apply", help="Zuordnung auf paperless anwenden")
+    k.add_argument("map")
+    k.add_argument("--dry-run", action="store_true")
+    k.set_defaults(func=cmd_corr_apply)
 
     p = sub.add_parser("inbox", help="Scan-Eingang hochladen (launchd)")
     p.add_argument("inbox")
