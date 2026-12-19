@@ -137,7 +137,7 @@ Korrespondenten **ohne Besitzer** an, die sehen also ohnehin alle.
    Ordner `INBOX`, Feld *Von* = Absenderadresse (nicht `belege@`!), maximales Alter 30 Tage,
    Anhänge verarbeiten.
    - Aktion „Als gelesen markieren“ sucht nur **ungelesene** Mails (`UNSEEN`). Wer das Postfach in einem
-     Mail-Programm öffnet, macht Belege damit unsichtbar. Robuster ist „Markieren“ (Flag, sucht `UNFLAGGED`).
+     Mail-Programm öffnet, macht Belege damit unsichtbar. Deshalb seit 2026-12-19 eingestellt: „Markieren“ (Flag, sucht `UNFLAGGED`).
    - „Verschieben nach `Verarbeitet`“ geht nur, wenn der Ordner im Stalwart-Postfach existiert.
      Fehlt er, bricht die Regel ab („Folder … does not exist“).
 4. Unterwegs dann: Foto des Belegs → Teilen → Mail an `belege@…`, **von einer der Adressen aus der Regel**.
