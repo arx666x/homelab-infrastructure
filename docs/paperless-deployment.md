@@ -133,9 +133,23 @@ Korrespondenten **ohne Besitzer** an, die sehen also ohnehin alle.
 1. In Stalwart ein Konto `belege@reckeweg.io` anlegen (Passwort → Vaultwarden).
 2. paperless → *E-Mail → Konto hinzufügen*: IMAP-Server `mail.reckeweg.io`, Port 993, SSL.
    Der Weg läuft über den VPS. Stalwart hat keinen internen IMAP-Service-Port, und das Zertifikat lautet auf `mail.reckeweg.io`.
-3. *Regel hinzufügen*: Ordner `INBOX`, **Absender-Filter auf eure beiden Adressen**, Aktion „Als gelesen markieren“
-   oder „Verschieben nach `Verarbeitet`“, Anhänge verarbeiten, Tag `Mail-Eingang`.
-4. Unterwegs dann: Foto des Belegs → Teilen → Mail an `belege@…`.
+3. *Regel hinzufügen*, **eine Regel pro Absender** (`achim@reckeweg.io`, `susann@reckeweg.io`):
+   Ordner `INBOX`, Feld *Von* = Absenderadresse (nicht `belege@`!), maximales Alter 30 Tage,
+   Anhänge verarbeiten.
+   - Aktion „Als gelesen markieren“ sucht nur **ungelesene** Mails (`UNSEEN`). Wer das Postfach in einem
+     Mail-Programm öffnet, macht Belege damit unsichtbar. Robuster ist „Markieren“ (Flag, sucht `UNFLAGGED`).
+   - „Verschieben nach `Verarbeitet`“ geht nur, wenn der Ordner im Stalwart-Postfach existiert.
+     Fehlt er, bricht die Regel ab („Folder … does not exist“).
+4. Unterwegs dann: Foto des Belegs → Teilen → Mail an `belege@…`, **von einer der Adressen aus der Regel**.
+
+Diagnose ohne Pod-Zugriff: Das Mail-Log steht per API bereit (Debug-Level, zeigt die IMAP-Suchkriterien):
+
+```bash
+curl -s -H "Authorization: Token $(security find-generic-password -s paperless-api -w)" \
+  https://paperless.reckeweg.io/api/logs/mail/ | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)[-30:]))'
+```
+
+Anleitungen für die Familie (Suchen, Belege erfassen) stehen im Wiki MyHomeIsMyCastle unter *Dokumente*.
 
 ## 5. Mac: Scan-Eingang und Altbestand
 
@@ -184,6 +198,11 @@ Vorschlagsregeln (Entscheidungen vom 18.12.):
 Suche nach Zeitraum über das Dokumentdatum, z. B. `tag:rechnungen created:2026-01` (alle Rechnungen
 Januar 2026), oder mit Monats-Tag `tag:rechnungen,januar created:2026`.
 Für spätere Importe dieselbe Zuordnung direkt anwenden: `upload … --tagmap ~/paperless-tagmap.csv`.
+
+Der Zyklus lässt sich beliebig oft wiederholen: `tags export` liest immer den aktuellen Stand. Behält eine Zeile
+den alten Tag (`Tanken` → `Tanken | Auto`), bleibt er am Dokument und es werden nur Tags ergänzt. Tags mit
+zerlegten Umlauten aus macOS-Dateinamen (NFD, z. B. `03 - März`, doppeltes `Küche`) schlägt `export`
+mit Regel `unicode` zur Zusammenführung vor.
 
 ### Steuerunterlagen
 

@@ -51,6 +51,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 import sys
 import time
 import urllib.error
@@ -400,9 +401,15 @@ RE_TAX_TAG = re.compile(r"^Steuer\s+((?:19|20)\d{2})$", re.I)
 RE_YEAR_PREFIX = re.compile(r"^(?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?(?:\s*-\s*|\s+)(.*[A-Za-zÄÖÜäöüß].*)$")
 
 
+def nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
 def suggest_tag(name: str) -> tuple[list[str], str]:
     """Vorschlag fuer einen alten Tag: (neue Tags, Regel). [] = Tag entfernen."""
-    n = name.strip()
+    # macOS-Dateinamen liefern Umlaute zerlegt (NFD): "März" wuerde sonst nicht
+    # als Monat erkannt und "Küche" doppelt neben "Küche" (NFC) existieren.
+    n = nfc(name.strip())
     if m := RE_MONTH_TAG.match(n):
         a = MONTHS[m.group(1).lower()]
         b = MONTHS[m.group(2).lower()] if m.group(2) else a
@@ -410,6 +417,8 @@ def suggest_tag(name: str) -> tuple[list[str], str]:
         return months, "monat"
     if m := RE_TAX_TAG.match(n):
         return ["Steuer", f"Steuerjahr {m.group(1)}"], "steuerjahr"
+    if re.fullmatch(r"(?:19|20)\d{2}", n):
+        return [n], ""  # Jahres-Tags (z. B. aus der eigenen Zuordnung) bleiben
     if re.fullmatch(r"[\d\s.\-]*", n):
         return [], "nur zahlen"
     found, rest = [], n
@@ -423,7 +432,7 @@ def suggest_tag(name: str) -> tuple[list[str], str]:
         return ([rest] if rest else []) + found, "person"
     if m := RE_YEAR_PREFIX.match(n):
         return [_clean(m.group(1))], "jahr-praefix"
-    return [n], ""
+    return [n], ("unicode" if n != name else "")
 
 
 def unify_case(rows: list[dict]) -> None:
@@ -457,14 +466,14 @@ def load_tagmap(path: str | None) -> dict[str, list[str]]:
     if not path:
         return {}
     with Path(path).expanduser().open(encoding="utf-8-sig") as fh:
-        return {r["alt"]: [t.strip() for t in r["neu"].split("|") if t.strip()]
+        return {r["alt"]: [nfc(t.strip()) for t in r["neu"].split("|") if t.strip()]
                 for r in csv.DictReader(fh, delimiter=";")}
 
 
 def map_tags(tags: list[str], tagmap: dict[str, list[str]]) -> list[str]:
     out = []
     for t in tags:
-        for n in tagmap.get(t, [t]):
+        for n in tagmap.get(t, [nfc(t)]):
             if n not in out:
                 out.append(n)
     return out
@@ -511,12 +520,13 @@ def cmd_tags_apply(args) -> None:
         print(f"  {old!r:45} -> {new or '(entfernen)'}  ({len(docs)} Dok.)")
         if args.dry_run:
             continue
+        keep = old in new  # "Tanken -> Tanken | Auto": alter Tag bleibt dran
         add = [api.ensure("tags", n) for n in new if n != old]
         for i in range(0, len(docs), 500):
             api.post_json("/api/documents/bulk_edit/", {
                 "documents": docs[i:i + 500], "method": "modify_tags",
-                "parameters": {"add_tags": add, "remove_tags": [tid]}})
-        if old not in new:
+                "parameters": {"add_tags": add, "remove_tags": [] if keep else [tid]}})
+        if not keep:
             # Tag selbst loeschen (entfernt ihn auch von evtl. Nachzueglern)
             # Erst loeschen, wenn die eigenen Bulk-Edits durch sind (Tag haengt an
             # keinem Dokument mehr). NICHT auf "alle offenen Tasks" warten: Tasks,
