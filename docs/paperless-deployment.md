@@ -140,6 +140,11 @@ Korrespondenten **ohne Besitzer** an, die sehen also ohnehin alle.
      Mail-Programm öffnet, macht Belege damit unsichtbar. Deshalb seit 2026-12-19 eingestellt: „Markieren“ (Flag, sucht `UNFLAGGED`).
    - „Verschieben nach `Verarbeitet`“ geht nur, wenn der Ordner im Stalwart-Postfach existiert.
      Fehlt er, bricht die Regel ab („Folder … does not exist“).
+   - Stalwarts Spamfilter legt Belege von Gmail (Foto, kaum Text) teils in `Junk Mail` ab. Deshalb gibt es
+     seit 2026-12-20 zusätzlich die Regel „Import Spam-Ordner (alle Absender)“: Ordner `Junk Mail`, *Von* = `reckeweg`
+     (IMAP-`FROM` sucht Teilstrings, deckt also alle vier Adressen ab), An = `belege@reckeweg.io`, Aktion „Markieren“.
+   - Im Log heißt „Processed 1 matching mail(s)“ ohne anschließenden Consume-Task: Die Mail wurde gefunden und markiert,
+     hatte aber keinen verwertbaren Anhang (z. B. nur Inline-Bild bei „nur Anhänge“ oder ein nicht unterstütztes Format).
 4. Unterwegs dann: Foto des Belegs → Teilen → Mail an `belege@…`, **von einer der Adressen aus der Regel**.
 
 Diagnose ohne Pod-Zugriff: Das Mail-Log steht per API bereit (Debug-Level, zeigt die IMAP-Suchkriterien):
