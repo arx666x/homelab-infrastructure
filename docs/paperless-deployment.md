@@ -135,7 +135,8 @@ Korrespondenten **ohne Besitzer** an, die sehen also ohnehin alle.
    Der Weg läuft über den VPS. Stalwart hat keinen internen IMAP-Service-Port, und das Zertifikat lautet auf `mail.reckeweg.io`.
 3. *Regel hinzufügen*, **eine Regel pro Absender** (`achim@reckeweg.io`, `susann@reckeweg.io`):
    Ordner `INBOX`, Feld *Von* = Absenderadresse (nicht `belege@`!), maximales Alter 30 Tage,
-   Anhänge verarbeiten.
+   Anhänge verarbeiten, **inklusive Inline-Anhänge** (seit 2026-12-20). Apple Mail/iOS markiert PDFs in weitergeleiteten
+   Mails oft als `inline`; mit „nur Anhänge“ ignoriert paperless sie ohne Log-Meldung.
    - Aktion „Als gelesen markieren“ sucht nur **ungelesene** Mails (`UNSEEN`). Wer das Postfach in einem
      Mail-Programm öffnet, macht Belege damit unsichtbar. Deshalb seit 2026-12-19 eingestellt: „Markieren“ (Flag, sucht `UNFLAGGED`).
    - „Verschieben nach `Verarbeitet`“ geht nur, wenn der Ordner im Stalwart-Postfach existiert.
